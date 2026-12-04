@@ -476,39 +476,73 @@ api.put("/orders/:id", adminStaff, asyncRoute(async (req, res) => {
     paymentMethod: z.string().trim().min(1).max(48).optional(),
     notes: z.string().max(2000).optional(),
   }).refine((value) => Object.keys(value).length > 0), req.body);
-  const [before] = await rows<RowDataPacket>(`${orderSelect} WHERE o.id = ?`, [id]);
-  if (!before) throw new HttpError(404, "Pesanan tidak ditemukan");
-  const assignments: string[] = [];
-  const values: (string | number | boolean | Date | null)[] = [];
-  const mapping = { customer: "customer_name", phone: "phone", status: "status", paymentMethod: "payment_method", notes: "notes" } as const;
-  for (const key of Object.keys(mapping) as (keyof typeof mapping)[]) {
-    if (body[key] !== undefined) {
-      assignments.push(`${mapping[key]} = ?`);
-      values.push(body[key]);
-    }
-  }
-  const selectedServiceId = body.serviceId ?? body.service;
-  let selectedService: RowDataPacket | undefined;
-  if (selectedServiceId) {
-    [selectedService] = await rows<RowDataPacket>(
-      "SELECT id, name, price, unit FROM services WHERE is_active = 1 AND (id = ? OR name = ?) LIMIT 1",
-      [selectedServiceId, selectedServiceId],
+  const connection = await pool.getConnection();
+  let before: RowDataPacket;
+  try {
+    await connection.beginTransaction();
+    const [paymentRows] = await connection.execute<RowDataPacket[]>(
+      "SELECT status FROM payments WHERE order_id = ? FOR UPDATE",
+      [id],
     );
-    if (!selectedService) throw new HttpError(400, "Layanan tidak ditemukan atau tidak aktif");
-    assignments.push("service_id = ?", "service_name = ?", "unit = ?");
-    values.push(selectedService.id as string, selectedService.name as string, selectedService.unit as string);
+    const [beforeRows] = await connection.execute<RowDataPacket[]>(
+      `${orderSelect} WHERE o.id = ? FOR UPDATE`,
+      [id],
+    );
+    before = beforeRows[0];
+    if (!before) throw new HttpError(404, "Pesanan tidak ditemukan");
+
+    const assignments: string[] = [];
+    const values: (string | number | boolean | Date | null)[] = [];
+    const mapping = { customer: "customer_name", phone: "phone", status: "status", paymentMethod: "payment_method", notes: "notes" } as const;
+    for (const key of Object.keys(mapping) as (keyof typeof mapping)[]) {
+      if (body[key] !== undefined) {
+        assignments.push(`${mapping[key]} = ?`);
+        values.push(body[key]);
+      }
+    }
+
+    const selectedServiceId = body.serviceId ?? body.service;
+    let selectedService: RowDataPacket | undefined;
+    if (selectedServiceId) {
+      const [serviceRows] = await connection.execute<RowDataPacket[]>(
+        "SELECT id, name, price, unit FROM services WHERE is_active = 1 AND (id = ? OR name = ?) LIMIT 1",
+        [selectedServiceId, selectedServiceId],
+      );
+      selectedService = serviceRows[0];
+      if (!selectedService) throw new HttpError(400, "Layanan tidak ditemukan atau tidak aktif");
+      assignments.push("service_id = ?", "service_name = ?", "unit = ?");
+      values.push(selectedService.id as string, selectedService.name as string, selectedService.unit as string);
+    }
+
+    const weight = body.weight ?? Number(before.weight);
+    const unit = String(selectedService?.unit ?? before.unit).toLowerCase();
+    if (unit === "kg" ? weight < 1 : !Number.isInteger(weight)) {
+      throw new HttpError(400, unit === "kg"
+        ? "Berat cucian minimal 1 kg"
+        : `Jumlah untuk satuan ${unit} harus bilangan bulat minimal 1`);
+    }
+    const price = body.pricePerKg ?? (selectedService ? Number(selectedService.price) : Number(before.pricePerKg));
+    const totalAmount = Math.round(weight * price);
+    const isPaid = before.paymentStatus === "Lunas" || paymentRows[0]?.status === "Lunas";
+    if (isPaid && totalAmount !== Math.round(Number(before.totalAmount))) {
+      throw new HttpError(409, "Pesanan sudah lunas; jumlah atau layanan yang mengubah total tidak dapat diedit");
+    }
+
+    assignments.push("weight = ?", "price_per_kg = ?", "total_amount = ?");
+    values.push(weight, price, totalAmount, id);
+    await connection.execute(`UPDATE orders SET ${assignments.join(", ")} WHERE id = ?`, values);
+    await connection.execute(
+      `UPDATE payments SET customer = ?, amount = CASE WHEN status <> 'Lunas' THEN ? ELSE amount END
+       WHERE order_id = ?`,
+      [body.customer ?? before.customer, totalAmount, id],
+    );
+    await connection.commit();
+  } catch (error) {
+    await connection.rollback();
+    throw error;
+  } finally {
+    connection.release();
   }
-  const weight = body.weight ?? Number(before.weight);
-  const unit = String(selectedService?.unit ?? before.unit).toLowerCase();
-  if (unit === "kg" ? weight < 1 : !Number.isInteger(weight)) {
-    throw new HttpError(400, unit === "kg"
-      ? "Berat cucian minimal 1 kg"
-      : `Jumlah untuk satuan ${unit} harus bilangan bulat minimal 1`);
-  }
-  const price = body.pricePerKg ?? (selectedService ? Number(selectedService.price) : Number(before.pricePerKg));
-  assignments.push("weight = ?", "price_per_kg = ?", "total_amount = ?");
-  values.push(weight, price, Math.round(weight * price), id);
-  await pool.execute(`UPDATE orders SET ${assignments.join(", ")} WHERE id = ?`, values);
   await audit(req.user!.id, "update", "orders", id);
   const [updated] = await rows<RowDataPacket>(`${orderSelect} WHERE o.id = ?`, [id]);
   if (body.status && body.status !== before.status) await notifyOrderChange(updated!, "order_status", body.status);
