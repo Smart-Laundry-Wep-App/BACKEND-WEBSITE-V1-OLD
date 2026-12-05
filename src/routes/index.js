@@ -11,22 +11,29 @@ import profileRoutes from "./profile.routes.js";
 import trackingRoutes from "./tracking.routes.js";
 import infoRoutes from "./info.routes.js";
 import chatbotRoutes from "./chatbot.routes.js";
-import { successResponse } from "../utils/response.js";
+import { successResponse, errorResponse } from "../utils/response.js";
+import { db } from "../models/db.js";
 
 const router = Router();
 
 // Health check endpoint
-router.get("/health", (req, res) => {
-  return successResponse(
-    res,
-    {
-      status: "healthy",
-      timestamp: new Date().toISOString(),
-      service: "SCA Smart Laundry API",
-      uptime: process.uptime(),
-    },
-    "Server aktif dan berjalan normal"
-  );
+router.get("/health", async (req, res) => {
+  try {
+    await db.healthCheck();
+    return successResponse(
+      res,
+      {
+        status: "healthy",
+        database: "mysql_connected",
+        timestamp: new Date().toISOString(),
+        service: "SCA Smart Laundry API",
+        uptime: process.uptime(),
+      },
+      "Server dan database MySQL aktif dan berjalan normal"
+    );
+  } catch (err) {
+    return errorResponse(res, "Koneksi database terputus", 503);
+  }
 });
 
 // API Documentation & Sitemap endpoint

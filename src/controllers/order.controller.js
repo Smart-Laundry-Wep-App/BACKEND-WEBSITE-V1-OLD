@@ -90,7 +90,7 @@ export function serializeOrder(order) {
   };
 }
 
-export const getOrders = (req, res, next) => {
+export const getOrders = async (req, res, next) => {
   try {
     const {
       search = "",
@@ -101,7 +101,7 @@ export const getOrders = (req, res, next) => {
     } = req.query;
 
     const isAdmin = req.user && isAdminRole(req.user.role);
-    let orders = db.findAll("orders").map(serializeOrder);
+    let orders = (await db.findAll("orders")).map(serializeOrder);
 
     // Pelanggan hanya melihat pesanannya sendiri
     if (!isAdmin && req.user) {
@@ -165,10 +165,10 @@ export const getOrders = (req, res, next) => {
   }
 };
 
-export const getActiveOrder = (req, res, next) => {
+export const getActiveOrder = async (req, res, next) => {
   try {
     const userId = req.user?.id;
-    const allOrders = db.findAll("orders").map(serializeOrder);
+    const allOrders = (await db.findAll("orders")).map(serializeOrder);
     const userOrders = allOrders.filter((o) => String(o.userId) === String(userId));
 
     if (userOrders.length === 0) {
@@ -204,10 +204,10 @@ export const getActiveOrder = (req, res, next) => {
   }
 };
 
-export const getOrderById = (req, res, next) => {
+export const getOrderById = async (req, res, next) => {
   try {
     const { id } = req.params;
-    const order = db.findById("orders", id);
+    const order = await db.findById("orders", id);
 
     if (!order) {
       return errorResponse(res, `Pesanan dengan ID "${id}" tidak ditemukan`, 404);
@@ -224,14 +224,14 @@ export const getOrderById = (req, res, next) => {
   }
 };
 
-export const createOrder = (req, res, next) => {
+export const createOrder = async (req, res, next) => {
   try {
     const body = req.body || {};
-    const authUser = req.user ? db.findById("users", req.user.id) : null;
+    const authUser = req.user ? await db.findById("users", req.user.id) : null;
     const isAdmin = req.user && isAdminRole(req.user.role);
 
     // Resolve service dari katalog DB
-    const services = db.findAll("services");
+    const services = await db.findAll("services");
     const requestedServiceId = body.service_id;
     const requestedServiceName = body.service_name || body.service;
 
@@ -291,7 +291,7 @@ export const createOrder = (req, res, next) => {
     let appliedPromoCode = null;
     if (body.promo_code && String(body.promo_code).trim()) {
       const cleanCode = String(body.promo_code).trim().toUpperCase();
-      const promo = db.findOne(
+      const promo = await db.findOne(
         "promos",
         (p) => p.code.toUpperCase() === cleanCode && p.isActive
       );
@@ -349,94 +349,103 @@ export const createOrder = (req, res, next) => {
       );
     }
 
-    // Generate unique Order ID (ORD-XXXX)
-    const existingOrders = db.findAll("orders");
-    let nextNum = 8920 + existingOrders.length + 1;
-    while (existingOrders.some((o) => o.id === `ORD-${nextNum}`)) {
-      nextNum += 1;
-    }
-    const orderId = `ORD-${nextNum}`;
+    const createdOrder = await db.withTransaction(async (tx) => {
+      // Generate unique Order ID (ORD-XXXX) atomically via MySQL sequence
+      const orderId = await db.nextSequenceCode("orders", "orders", "ORD", 8920);
 
-    const initialStatus = normalizeOrderStatus(
-      body.status,
-      isAdmin ? "Diterima" : "Pending"
-    );
-    const paymentMethod = String(
-      body.paymentMethod || body.payment_method || "QRIS"
-    ).trim();
+      const initialStatus = normalizeOrderStatus(
+        body.status,
+        isAdmin ? "Diterima" : "Pending"
+      );
+      const paymentMethod = String(
+        body.paymentMethod || body.payment_method || "QRIS"
+      ).trim();
 
-    const estimatedHours = Number(matchedService?.estimatedHours || 24);
-    const nowIso = new Date().toISOString();
+      const estimatedHours = Number(matchedService?.estimatedHours || 24);
+      const nowIso = new Date().toISOString();
 
-    const newOrder = {
-      id: orderId,
-      order_code: orderId,
-      userId: isAdmin ? body.userId || null : req.user.id,
-      customer: customerName,
-      phone: customerPhone,
-      service: serviceName,
-      service_id: matchedService?.id || null,
-      service_name: serviceName,
-      category_type: categoryType,
-      delivery: isDelivery,
-      delivery_address: deliveryAddress,
-      weighing_method: weighingMethod,
-      weight: parsedWeight,
-      quantity: parsedWeight,
-      unit,
-      pricePerKg: parsedPrice,
-      price_per_unit: parsedPrice,
-      subtotal,
-      deliveryFee,
-      discountAmount,
-      promo_code: appliedPromoCode,
-      totalAmount,
-      total_price: totalAmount,
-      pickup_date: body.pickup_date || nowIso.slice(0, 10),
-      pickup_time: body.pickup_time || "06.00 - 10.00",
-      status: initialStatus,
-      paymentStatus: "Belum Bayar",
-      paymentMethod,
-      notes: String(body.notes || "").trim(),
-      tracking: {
-        driver_name: null,
-        driver_phone: null,
-        driver_vehicle: null,
-        driver_lat: -7.9826,
-        driver_lng: 112.6308,
-        estimated_delivery: "16.00 WIB",
-        last_status_message:
-          weighingMethod === "store"
-            ? "Pesanan dibuat. Menunggu penimbangan cucian di outlet."
-            : "Pesanan berhasil dibuat dan menunggu konfirmasi.",
-      },
-      createdAt: nowIso,
-      estimatedCompletion: new Date(Date.now() + estimatedHours * 60 * 60 * 1000).toISOString(),
-    };
+      const newOrder = {
+        id: orderId,
+        order_code: orderId,
+        userId: isAdmin ? body.userId || null : req.user.id,
+        customer: customerName,
+        phone: customerPhone,
+        service: serviceName,
+        service_id: matchedService?.id || null,
+        service_name: serviceName,
+        category_type: categoryType,
+        delivery: isDelivery,
+        delivery_address: deliveryAddress,
+        weighing_method: weighingMethod,
+        weight: parsedWeight,
+        quantity: parsedWeight,
+        unit,
+        pricePerKg: parsedPrice,
+        price_per_unit: parsedPrice,
+        subtotal,
+        deliveryFee,
+        discountAmount,
+        promo_code: appliedPromoCode,
+        totalAmount,
+        total_price: totalAmount,
+        pickup_date: body.pickup_date || nowIso.slice(0, 10),
+        pickup_time: body.pickup_time || "06.00 - 10.00",
+        status: initialStatus,
+        paymentStatus: "Belum Bayar",
+        paymentMethod,
+        notes: String(body.notes || "").trim(),
+        tracking: {
+          driver_name: null,
+          driver_phone: null,
+          driver_vehicle: null,
+          driver_lat: -7.9826,
+          driver_lng: 112.6308,
+          estimated_delivery: "16.00 WIB",
+          last_status_message:
+            weighingMethod === "store"
+              ? "Pesanan dibuat. Menunggu penimbangan cucian di outlet."
+              : "Pesanan berhasil dibuat dan menunggu konfirmasi.",
+        },
+        createdAt: nowIso,
+        estimatedCompletion: new Date(Date.now() + estimatedHours * 60 * 60 * 1000).toISOString(),
+      };
 
-    db.create("orders", newOrder);
+      const savedOrder = await tx.create("orders", newOrder);
 
-    // Buat record pembayaran pending jika sudah ada nominal (atau tetap buat dengan amount saat ini)
-    const existingPayments = db.findAll("payments");
-    const newPayment = {
-      id: `PAY-${1000 + existingPayments.length + 1}`,
-      orderId: newOrder.id,
-      userId: newOrder.userId,
-      customer: newOrder.customer,
-      amount: newOrder.totalAmount,
-      method: paymentMethod,
-      status: "Belum Bayar",
-      paidAt: null,
-      referenceNumber: "-",
-      externalId: null,
-      checkoutUrl: null,
-      createdAt: nowIso,
-    };
-    db.create("payments", newPayment);
+      const paymentId = await db.nextSequenceCode("payments", "payments", "PAY", 1000);
+      const newPayment = {
+        id: paymentId,
+        orderId: savedOrder.id,
+        userId: savedOrder.userId,
+        customer: savedOrder.customer,
+        amount: savedOrder.totalAmount,
+        method: paymentMethod,
+        status: "Belum Bayar",
+        paidAt: null,
+        referenceNumber: "-",
+        externalId: null,
+        checkoutUrl: null,
+        createdAt: nowIso,
+      };
+      await tx.create("payments", newPayment);
+
+      await db.writeAuditLog(
+        {
+          actorId: req.user?.id || null,
+          action: "ORDER_CREATED",
+          entityType: "order",
+          entityId: savedOrder.id,
+          metadata: { totalAmount: savedOrder.totalAmount, weighingMethod },
+        },
+        tx.conn
+      );
+
+      return savedOrder;
+    });
 
     return successResponse(
       res,
-      serializeOrder(newOrder),
+      serializeOrder(createdOrder),
       "Pesanan baru berhasil dibuat",
       201
     );
@@ -445,83 +454,95 @@ export const createOrder = (req, res, next) => {
   }
 };
 
-export const updateOrder = (req, res, next) => {
+export const updateOrder = async (req, res, next) => {
   try {
     const { id } = req.params;
-    const order = db.findById("orders", id);
+    const result = await db.withTransaction(async (tx) => {
+      const order = await tx.findById("orders", id);
 
-    if (!order) {
-      return errorResponse(res, `Pesanan dengan ID "${id}" tidak ditemukan`, 404);
-    }
-
-    const updates = { ...req.body };
-
-    if (updates.customer !== undefined) {
-      updates.customer = String(updates.customer).trim();
-    }
-    if (updates.phone !== undefined) {
-      updates.phone = String(updates.phone).trim();
-    }
-    if (updates.service !== undefined) {
-      updates.service = String(updates.service).trim();
-      updates.service_name = updates.service;
-    }
-    if (updates.status !== undefined) {
-      updates.status = normalizeOrderStatus(updates.status);
-    }
-
-    if (
-      updates.weight != null ||
-      updates.quantity != null ||
-      updates.pricePerKg != null ||
-      updates.price_per_unit != null
-    ) {
-      const weight =
-        updates.weight != null || updates.quantity != null
-          ? parseFloat(updates.weight ?? updates.quantity)
-          : Number(order.weight ?? order.quantity ?? 1);
-      const price =
-        updates.pricePerKg != null || updates.price_per_unit != null
-          ? parseFloat(updates.pricePerKg ?? updates.price_per_unit)
-          : Number(order.pricePerKg ?? order.price_per_unit ?? 0);
-
-      if (Number.isNaN(weight) || weight <= 0) {
-        return errorResponse(res, "Berat cucian harus lebih besar dari 0", 400);
-      }
-      if (Number.isNaN(price) || price <= 0) {
-        return errorResponse(res, "Tarif per satuan harus lebih besar dari 0", 400);
+      if (!order) {
+        return { error: errorResponse(res, `Pesanan dengan ID "${id}" tidak ditemukan`, 404) };
       }
 
-      const subtotal = Math.round(weight * price);
-      const discount = Number(order.discountAmount || 0);
-      const totalAmount = Math.max(0, subtotal - discount);
+      const body = req.body || {};
+      const updates = {};
+      if (body.customer !== undefined) updates.customer = String(body.customer).trim();
+      if (body.phone !== undefined) updates.phone = String(body.phone).trim();
+      if (body.service !== undefined) {
+        updates.service = String(body.service).trim();
+        updates.service_name = updates.service;
+      }
+      if (body.status !== undefined) {
+        updates.status = normalizeOrderStatus(body.status);
+      }
+      if (body.notes !== undefined) updates.notes = String(body.notes).trim();
 
-      updates.weight = weight;
-      updates.quantity = weight;
-      updates.pricePerKg = price;
-      updates.price_per_unit = price;
-      updates.subtotal = subtotal;
-      updates.totalAmount = totalAmount;
-      updates.total_price = totalAmount;
+      if (
+        body.weight != null ||
+        body.quantity != null ||
+        body.pricePerKg != null ||
+        body.price_per_unit != null
+      ) {
+        const weight =
+          body.weight != null || body.quantity != null
+            ? parseFloat(body.weight ?? body.quantity)
+            : Number(order.weight ?? order.quantity ?? 1);
+        const price =
+          body.pricePerKg != null || body.price_per_unit != null
+            ? parseFloat(body.pricePerKg ?? body.price_per_unit)
+            : Number(order.pricePerKg ?? order.price_per_unit ?? 0);
 
-      // Sinkronkan tagihan pembayaran yang belum lunas
-      const relatedPayment = db.findOne(
-        "payments",
-        (p) => p.orderId === order.id && p.status !== "Lunas"
+        if (Number.isNaN(weight) || weight <= 0) {
+          return { error: errorResponse(res, "Berat cucian harus lebih besar dari 0", 400) };
+        }
+        if (Number.isNaN(price) || price <= 0) {
+          return { error: errorResponse(res, "Tarif per satuan harus lebih besar dari 0", 400) };
+        }
+
+        const subtotal = Math.round(weight * price);
+        const discount = Number(order.discountAmount || 0);
+        const totalAmount = Math.max(0, subtotal - discount);
+
+        updates.weight = weight;
+        updates.quantity = weight;
+        updates.pricePerKg = price;
+        updates.price_per_unit = price;
+        updates.subtotal = subtotal;
+        updates.totalAmount = totalAmount;
+        updates.total_price = totalAmount;
+
+        // Sinkronkan tagihan pembayaran yang belum lunas secara atomik
+        const relatedPayment = await tx.findOne(
+          "payments",
+          (p) => p.orderId === order.id && p.status !== "Lunas"
+        );
+        if (relatedPayment) {
+          await tx.update("payments", relatedPayment.id, { amount: totalAmount });
+        }
+      }
+
+      const updated = await tx.update("orders", order.id, updates);
+      await db.writeAuditLog(
+        {
+          actorId: req.user?.id || null,
+          action: "ORDER_UPDATED",
+          entityType: "order",
+          entityId: order.id,
+          metadata: updates,
+        },
+        tx.conn
       );
-      if (relatedPayment) {
-        db.update("payments", relatedPayment.id, { amount: totalAmount });
-      }
-    }
+      return { updated };
+    });
 
-    const updated = db.update("orders", order.id, updates);
-    return successResponse(res, serializeOrder(updated), "Data pesanan berhasil diperbarui");
+    if (result.error) return result.error;
+    return successResponse(res, serializeOrder(result.updated), "Data pesanan berhasil diperbarui");
   } catch (err) {
     next(err);
   }
 };
 
-export const updateOrderStatus = (req, res, next) => {
+export const updateOrderStatus = async (req, res, next) => {
   try {
     const { id } = req.params;
     const {
@@ -541,63 +562,96 @@ export const updateOrderStatus = (req, res, next) => {
       return errorResponse(res, "Status baru harus disertakan", 400);
     }
 
-    const order = db.findById("orders", id);
-    if (!order) {
+    const updated = await db.withTransaction(async (tx) => {
+      const order = await tx.findById("orders", id);
+      if (!order) return null;
+
+      const canonicalStatus = normalizeOrderStatus(rawStatus);
+      const stepMeta = getOrderStepMeta(canonicalStatus);
+
+      const nextTracking = {
+        ...(order.tracking || {}),
+        ...(driver_name !== undefined ? { driver_name } : {}),
+        ...(driver_phone !== undefined ? { driver_phone } : {}),
+        ...(driver_vehicle !== undefined ? { driver_vehicle } : {}),
+        ...(driver_lat !== undefined ? { driver_lat: Number(driver_lat) } : {}),
+        ...(driver_lng !== undefined ? { driver_lng: Number(driver_lng) } : {}),
+        ...(estimated_delivery !== undefined ? { estimated_delivery } : {}),
+        last_status_message: last_status_message || `Status pesanan: ${stepMeta.currentStep}`,
+      };
+
+      const nextOrder = await tx.update("orders", order.id, {
+        status: canonicalStatus,
+        tracking: nextTracking,
+      });
+
+      await tx.create("notifications", {
+        id: `notif-${Date.now().toString(36)}`,
+        orderId: order.id,
+        userId: order.userId || null,
+        title: `Update Pesanan #${order.id}`,
+        message: `Pesanan Anda kini berstatus: ${canonicalStatus}.`,
+        recipient: `${order.customer} (${order.phone})`,
+        channel: "In-App",
+        status: "Terkirim",
+        createdAt: new Date().toISOString(),
+      });
+
+      return { nextOrder, canonicalStatus };
+    });
+
+    if (!updated) {
       return errorResponse(res, `Pesanan dengan ID "${id}" tidak ditemukan`, 404);
     }
 
-    const canonicalStatus = normalizeOrderStatus(rawStatus);
-    const stepMeta = getOrderStepMeta(canonicalStatus);
-
-    const nextTracking = {
-      ...(order.tracking || {}),
-      ...(driver_name !== undefined ? { driver_name } : {}),
-      ...(driver_phone !== undefined ? { driver_phone } : {}),
-      ...(driver_vehicle !== undefined ? { driver_vehicle } : {}),
-      ...(driver_lat !== undefined ? { driver_lat: Number(driver_lat) } : {}),
-      ...(driver_lng !== undefined ? { driver_lng: Number(driver_lng) } : {}),
-      ...(estimated_delivery !== undefined ? { estimated_delivery } : {}),
-      last_status_message: last_status_message || `Status pesanan: ${stepMeta.currentStep}`,
-    };
-
-    const updated = db.update("orders", order.id, {
-      status: canonicalStatus,
-      tracking: nextTracking,
-    });
-
-    // Catat notifikasi perubahan status agar riwayat notifikasi sinkron
-    db.create("notifications", {
-      id: `notif-${Date.now().toString(36)}`,
-      orderId: order.id,
-      userId: order.userId || null,
-      title: `Update Pesanan #${order.id}`,
-      message: `Pesanan Anda kini berstatus: ${canonicalStatus}.`,
-      recipient: `${order.customer} (${order.phone})`,
-      channel: "In-App",
-      status: "Terkirim",
-      createdAt: new Date().toISOString(),
-    });
-
     return successResponse(
       res,
-      serializeOrder(updated),
-      `Status pesanan berhasil diubah menjadi "${canonicalStatus}"`
+      serializeOrder(updated.nextOrder),
+      `Status pesanan berhasil diubah menjadi "${updated.canonicalStatus}"`
     );
   } catch (err) {
     next(err);
   }
 };
 
-export const deleteOrder = (req, res, next) => {
+export const deleteOrder = async (req, res, next) => {
   try {
     const { id } = req.params;
-    const order = db.findById("orders", id);
-    if (!order) {
-      return errorResponse(res, `Pesanan dengan ID "${id}" tidak ditemukan`, 404);
-    }
+    const result = await db.withTransaction(async (tx) => {
+      const order = await tx.findById("orders", id);
+      if (!order) {
+        return { status: 404, message: `Pesanan dengan ID "${id}" tidak ditemukan` };
+      }
 
-    db.delete("orders", order.id);
-    return successResponse(res, null, `Pesanan "${order.id}" berhasil dihapus`);
+      const linkedPayments = await tx.findAll("payments", (p) => p.orderId === order.id);
+      if (linkedPayments.some((p) => p.status === "Lunas")) {
+        return {
+          status: 409,
+          message: `Pesanan "${order.id}" memiliki pembayaran Lunas dan tidak dapat dihapus`,
+        };
+      }
+
+      for (const pay of linkedPayments) {
+        await tx.delete("payments", pay.id);
+      }
+
+      await tx.delete("orders", order.id);
+      await db.writeAuditLog(
+        {
+          actorId: req.user?.id || null,
+          action: "ORDER_DELETED",
+          entityType: "order",
+          entityId: order.id,
+        },
+        tx.conn
+      );
+      return { status: 200, orderId: order.id };
+    });
+
+    if (result.status !== 200) {
+      return errorResponse(res, result.message, result.status);
+    }
+    return successResponse(res, null, `Pesanan "${result.orderId}" berhasil dihapus`);
   } catch (err) {
     next(err);
   }

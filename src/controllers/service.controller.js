@@ -1,11 +1,11 @@
 import { db } from "../models/db.js";
 import { successResponse, errorResponse } from "../utils/response.js";
 
-export const getServices = (req, res, next) => {
+export const getServices = async (req, res, next) => {
   try {
     const { category, search, activeOnly } = req.query;
 
-    let services = db.findAll("services");
+    let services = await db.findAll("services");
 
     if (category && category !== "Semua") {
       services = services.filter((s) => s.category.toLowerCase() === category.toLowerCase());
@@ -28,9 +28,12 @@ export const getServices = (req, res, next) => {
   }
 };
 
-export const getServiceStats = (req, res, next) => {
+export const getServiceStats = async (req, res, next) => {
   try {
-    const services = db.findAll("services");
+    const [services, orders] = await Promise.all([
+      db.findAll("services"),
+      db.findAll("orders"),
+    ]);
     const activeServices = services.filter((s) => s.isActive);
     const categories = [...new Set(services.map((s) => s.category))];
 
@@ -39,7 +42,6 @@ export const getServiceStats = (req, res, next) => {
       ? Math.round(kiloanServices.reduce((sum, s) => sum + s.price, 0) / kiloanServices.length)
       : 0;
 
-    const orders = db.findAll("orders");
     const counts = new Map();
     for (const o of orders) {
       const name = o.service || o.service_name;
@@ -74,10 +76,10 @@ export const getServiceStats = (req, res, next) => {
   }
 };
 
-export const getServiceById = (req, res, next) => {
+export const getServiceById = async (req, res, next) => {
   try {
     const { id } = req.params;
-    const service = db.findById("services", id);
+    const service = await db.findById("services", id);
 
     if (!service) {
       return errorResponse(res, `Layanan dengan ID "${id}" tidak ditemukan`, 404);
@@ -89,28 +91,38 @@ export const getServiceById = (req, res, next) => {
   }
 };
 
-export const createService = (req, res, next) => {
+export const createService = async (req, res, next) => {
   try {
-    const { name, category, price, unit = "kg", estimatedHours = 24, description = "" } = req.body;
+    const { name, category, price, unit = "kg", estimatedHours = 24, description = "" } =
+      req.body || {};
 
     if (!name || !category || price == null) {
       return errorResponse(res, "Nama layanan, kategori, dan harga wajib diisi", 400);
     }
 
+    const parsedPrice = Number(price);
+    const parsedHours = Number(estimatedHours);
+    if (!Number.isFinite(parsedPrice) || parsedPrice < 0) {
+      return errorResponse(res, "Harga layanan harus berupa angka >= 0", 400);
+    }
+    if (!Number.isFinite(parsedHours) || parsedHours < 1) {
+      return errorResponse(res, "Estimasi durasi minimal 1 jam", 400);
+    }
+
     const newService = {
       id: `srv-${Date.now().toString(36)}`,
-      name: name.trim(),
-      category: category.trim(),
-      price: Number(price),
-      unit: unit.trim(),
-      estimatedHours: Number(estimatedHours),
-      description: description.trim(),
+      name: String(name).trim(),
+      category: String(category).trim(),
+      price: parsedPrice,
+      unit: String(unit).trim() || "kg",
+      estimatedHours: parsedHours,
+      description: String(description || "").trim(),
       isActive: true,
       popular: false,
       createdAt: new Date().toISOString(),
     };
 
-    db.create("services", newService);
+    await db.create("services", newService);
 
     return successResponse(res, newService, "Layanan baru berhasil ditambahkan", 201);
   } catch (err) {
@@ -118,16 +130,39 @@ export const createService = (req, res, next) => {
   }
 };
 
-export const updateService = (req, res, next) => {
+export const updateService = async (req, res, next) => {
   try {
     const { id } = req.params;
-    const service = db.findById("services", id);
+    const service = await db.findById("services", id);
 
     if (!service) {
       return errorResponse(res, `Layanan dengan ID "${id}" tidak ditemukan`, 404);
     }
 
-    const updated = db.update("services", id, req.body);
+    const body = req.body || {};
+    const updates = {};
+    if (body.name !== undefined) updates.name = String(body.name).trim();
+    if (body.category !== undefined) updates.category = String(body.category).trim();
+    if (body.unit !== undefined) updates.unit = String(body.unit).trim();
+    if (body.description !== undefined) updates.description = String(body.description).trim();
+    if (body.isActive !== undefined) updates.isActive = Boolean(body.isActive);
+    if (body.popular !== undefined) updates.popular = Boolean(body.popular);
+    if (body.price !== undefined) {
+      const parsedPrice = Number(body.price);
+      if (!Number.isFinite(parsedPrice) || parsedPrice < 0) {
+        return errorResponse(res, "Harga layanan harus berupa angka >= 0", 400);
+      }
+      updates.price = parsedPrice;
+    }
+    if (body.estimatedHours !== undefined) {
+      const parsedHours = Number(body.estimatedHours);
+      if (!Number.isFinite(parsedHours) || parsedHours < 1) {
+        return errorResponse(res, "Estimasi durasi minimal 1 jam", 400);
+      }
+      updates.estimatedHours = parsedHours;
+    }
+
+    const updated = await db.update("services", id, updates);
 
     return successResponse(res, updated, "Data layanan berhasil diperbarui");
   } catch (err) {
@@ -135,10 +170,10 @@ export const updateService = (req, res, next) => {
   }
 };
 
-export const deleteService = (req, res, next) => {
+export const deleteService = async (req, res, next) => {
   try {
     const { id } = req.params;
-    const deleted = db.delete("services", id);
+    const deleted = await db.delete("services", id);
 
     if (!deleted) {
       return errorResponse(res, `Layanan dengan ID "${id}" tidak ditemukan`, 404);
@@ -150,9 +185,9 @@ export const deleteService = (req, res, next) => {
   }
 };
 
-export const getCategories = (req, res, next) => {
+export const getCategories = async (req, res, next) => {
   try {
-    const services = db.findAll("services");
+    const services = await db.findAll("services");
     const categories = ["Kiloan", "Satuan", "Express", "Khusus"];
     services.forEach((s) => {
       if (!categories.includes(s.category)) {

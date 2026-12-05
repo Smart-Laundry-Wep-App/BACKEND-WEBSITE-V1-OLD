@@ -2,10 +2,10 @@ import bcrypt from "bcryptjs";
 import { db } from "../models/db.js";
 import { successResponse, errorResponse } from "../utils/response.js";
 
-export const getProfile = (req, res, next) => {
+export const getProfile = async (req, res, next) => {
   try {
-    const userId = req.user ? req.user.id : "usr-001";
-    const user = db.findById("users", userId) || db.findAll("users")[0];
+    const userId = req.user?.id;
+    const user = userId ? await db.findById("users", userId) : null;
 
     if (!user) {
       return errorResponse(res, "Profil pengguna tidak ditemukan", 404);
@@ -35,10 +35,10 @@ export const getProfile = (req, res, next) => {
   }
 };
 
-export const updateProfile = (req, res, next) => {
+export const updateProfile = async (req, res, next) => {
   try {
-    const userId = req.user ? req.user.id : "usr-001";
-    const user = db.findById("users", userId) || db.findAll("users")[0];
+    const userId = req.user?.id;
+    const user = userId ? await db.findById("users", userId) : null;
 
     if (!user) {
       return errorResponse(res, "Profil pengguna tidak ditemukan", 404);
@@ -53,7 +53,7 @@ export const updateProfile = (req, res, next) => {
     if (branch) updates.branch = branch.trim();
     if (address) updates.address = address.trim();
 
-    const updated = db.update("users", user.id, updates);
+    const updated = await db.update("users", user.id, updates);
 
     const safeData = {
       id: updated.id,
@@ -75,8 +75,8 @@ export const updateProfile = (req, res, next) => {
 
 export const changePassword = async (req, res, next) => {
   try {
-    const userId = req.user ? req.user.id : "usr-001";
-    const user = db.findById("users", userId) || db.findAll("users")[0];
+    const userId = req.user?.id;
+    const user = userId ? await db.findById("users", userId) : null;
 
     if (!user) {
       return errorResponse(res, "Profil pengguna tidak ditemukan", 404);
@@ -101,7 +101,7 @@ export const changePassword = async (req, res, next) => {
     const salt = await bcrypt.genSalt(10);
     const passwordHash = await bcrypt.hash(newPassword, salt);
 
-    db.update("users", user.id, { passwordHash });
+    await db.update("users", user.id, { passwordHash });
 
     return successResponse(res, null, "Kata sandi berhasil diubah");
   } catch (err) {

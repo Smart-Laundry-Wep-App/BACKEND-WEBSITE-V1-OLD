@@ -1,4 +1,5 @@
 import { db } from "../models/db.js";
+import { config } from "../config/env.js";
 import { successResponse, errorResponse } from "../utils/response.js";
 import { isAdminRole } from "../middlewares/auth.middleware.js";
 import {
@@ -22,7 +23,7 @@ function getRequestBaseUrl(req) {
   return `${protocol}://${host}`;
 }
 
-function syncOrderPaymentState(order, paymentStatusLabel, paymentMethod) {
+async function syncOrderPaymentState(order, paymentStatusLabel, paymentMethod, conn = null) {
   if (!order) return;
   const updates = {
     paymentStatus: paymentStatusLabel,
@@ -38,7 +39,7 @@ function syncOrderPaymentState(order, paymentStatusLabel, paymentMethod) {
     };
   }
 
-  db.update("orders", order.id, updates);
+  await db.update("orders", order.id, updates, conn);
 }
 
 function buildMobilePaymentPayload(order, payment) {
@@ -71,7 +72,7 @@ function buildMobilePaymentPayload(order, payment) {
   };
 }
 
-export const getPayments = (req, res, next) => {
+export const getPayments = async (req, res, next) => {
   try {
     const {
       status = "Semua",
@@ -82,7 +83,7 @@ export const getPayments = (req, res, next) => {
       limit = 20,
     } = req.query;
 
-    let payments = db.findAll("payments");
+    let payments = await db.findAll("payments");
 
     if (status && status !== "Semua") {
       const normalizedFilter = status.toLowerCase();
@@ -148,9 +149,9 @@ export const getPayments = (req, res, next) => {
   }
 };
 
-export const getPaymentStats = (req, res, next) => {
+export const getPaymentStats = async (req, res, next) => {
   try {
-    const payments = db.findAll("payments");
+    const payments = await db.findAll("payments");
 
     const paidPayments = payments.filter((p) => normalizePaymentStatusLabel(p.status) === "Lunas");
     const pendingPayments = payments.filter((p) =>
@@ -186,10 +187,10 @@ export const getPaymentStats = (req, res, next) => {
   }
 };
 
-export const getPaymentById = (req, res, next) => {
+export const getPaymentById = async (req, res, next) => {
   try {
     const { id } = req.params;
-    const payment = db.findById("payments", id);
+    const payment = await db.findById("payments", id);
 
     if (!payment) {
       return errorResponse(res, `Pembayaran dengan ID "${id}" tidak ditemukan`, 404);
@@ -201,7 +202,7 @@ export const getPaymentById = (req, res, next) => {
   }
 };
 
-export const createPayment = (req, res, next) => {
+export const createPayment = async (req, res, next) => {
   try {
     const { orderId, customer, amount, method = "QRIS", status = "Lunas" } = req.body || {};
 
@@ -209,29 +210,30 @@ export const createPayment = (req, res, next) => {
       return errorResponse(res, "ID Pesanan dan jumlah nominal wajib diisi", 400);
     }
 
-    const order = db.findById("orders", orderId);
-    const normalizedStatus = normalizePaymentStatusLabel(status);
+    const newPayment = await db.withTransaction(async (tx) => {
+      const order = await tx.findById("orders", orderId);
+      const normalizedStatus = normalizePaymentStatusLabel(status);
 
-    const newPayment = {
-      id: `PAY-${Date.now().toString().slice(-6)}`,
-      orderId: order ? order.id : orderId,
-      userId: order?.userId || null,
-      customer: customer || order?.customer || "Pelanggan",
-      amount: Number(amount),
-      method,
-      status: normalizedStatus,
-      paidAt: normalizedStatus === "Lunas" ? new Date().toISOString() : null,
-      referenceNumber: `REF-${Date.now().toString().slice(-8)}`,
-      externalId: null,
-      checkoutUrl: null,
-      createdAt: new Date().toISOString(),
-    };
+      const created = await tx.create("payments", {
+        id: `PAY-${Date.now().toString().slice(-6)}`,
+        orderId: order ? order.id : orderId,
+        userId: order?.userId || null,
+        customer: customer || order?.customer || "Pelanggan",
+        amount: Number(amount),
+        method,
+        status: normalizedStatus,
+        paidAt: normalizedStatus === "Lunas" ? new Date().toISOString() : null,
+        referenceNumber: `REF-${Date.now().toString().slice(-8)}`,
+        externalId: null,
+        checkoutUrl: null,
+        createdAt: new Date().toISOString(),
+      });
 
-    db.create("payments", newPayment);
-
-    if (order) {
-      syncOrderPaymentState(order, normalizedStatus, method);
-    }
+      if (order) {
+        await syncOrderPaymentState(order, normalizedStatus, method, tx.conn);
+      }
+      return created;
+    });
 
     return successResponse(res, newPayment, "Data pembayaran berhasil dibuat", 201);
   } catch (err) {
@@ -239,7 +241,7 @@ export const createPayment = (req, res, next) => {
   }
 };
 
-export const updatePaymentStatus = (req, res, next) => {
+export const updatePaymentStatus = async (req, res, next) => {
   try {
     const { id } = req.params;
     const { status, referenceNumber } = req.body || {};
@@ -248,39 +250,45 @@ export const updatePaymentStatus = (req, res, next) => {
       return errorResponse(res, "Status pembayaran harus disertakan", 400);
     }
 
-    const payment = db.findById("payments", id);
-    if (!payment) {
+    const result = await db.withTransaction(async (tx) => {
+      const payment = await tx.findById("payments", id);
+      if (!payment) return null;
+
+      const normalizedStatus = normalizePaymentStatusLabel(status);
+      const updates = {
+        status: normalizedStatus,
+        ...(normalizedStatus === "Lunas" ? { paidAt: payment.paidAt || new Date().toISOString() } : {}),
+        ...(referenceNumber ? { referenceNumber } : {}),
+      };
+
+      const updated = await tx.update("payments", payment.id, updates);
+
+      if (payment.orderId) {
+        const order = await tx.findById("orders", payment.orderId);
+        await syncOrderPaymentState(order, normalizedStatus, payment.method, tx.conn);
+      }
+
+      return { updated, normalizedStatus };
+    });
+
+    if (!result) {
       return errorResponse(res, `Pembayaran dengan ID "${id}" tidak ditemukan`, 404);
-    }
-
-    const normalizedStatus = normalizePaymentStatusLabel(status);
-    const updates = {
-      status: normalizedStatus,
-      ...(normalizedStatus === "Lunas" ? { paidAt: payment.paidAt || new Date().toISOString() } : {}),
-      ...(referenceNumber ? { referenceNumber } : {}),
-    };
-
-    const updated = db.update("payments", payment.id, updates);
-
-    if (payment.orderId) {
-      const order = db.findById("orders", payment.orderId);
-      syncOrderPaymentState(order, normalizedStatus, payment.method);
     }
 
     return successResponse(
       res,
-      updated,
-      `Status pembayaran berhasil diubah menjadi "${normalizedStatus}"`
+      result.updated,
+      `Status pembayaran berhasil diubah menjadi "${result.normalizedStatus}"`
     );
   } catch (err) {
     next(err);
   }
 };
 
-export const deletePayment = (req, res, next) => {
+export const deletePayment = async (req, res, next) => {
   try {
     const { id } = req.params;
-    const deleted = db.delete("payments", id);
+    const deleted = await db.delete("payments", id);
 
     if (!deleted) {
       return errorResponse(res, `Pembayaran dengan ID "${id}" tidak ditemukan`, 404);
@@ -301,7 +309,7 @@ async function initiateOrderPayment({ req, order, method }) {
   }
 
   if (normalizePaymentStatusLabel(order.paymentStatus) === "Lunas") {
-    const existingPaid = db.findOne(
+    const existingPaid = await db.findOne(
       "payments",
       (p) => p.orderId === order.id && normalizePaymentStatusLabel(p.status) === "Lunas"
     );
@@ -316,8 +324,8 @@ async function initiateOrderPayment({ req, order, method }) {
     throw err;
   }
 
-  const user = req.user ? db.findById("users", req.user.id) : null;
-  let payment = db.findOne("payments", (p) => p.orderId === order.id && p.status !== "Gagal");
+  const user = req.user ? await db.findById("users", req.user.id) : null;
+  let payment = await db.findOne("payments", (p) => p.orderId === order.id && p.status !== "Gagal");
 
   // Reuse pending checkout URL if same method and matches active provider
   if (
@@ -330,7 +338,7 @@ async function initiateOrderPayment({ req, order, method }) {
   }
 
   if (!payment) {
-    payment = db.create("payments", {
+    payment = await db.create("payments", {
       id: `PAY-${Date.now().toString().slice(-6)}`,
       orderId: order.id,
       userId: order.userId || req.user?.id || null,
@@ -352,7 +360,7 @@ async function initiateOrderPayment({ req, order, method }) {
       paymentMethod: cleanMethod,
       user,
     });
-    payment = db.update("payments", payment.id, {
+    payment = await db.update("payments", payment.id, {
       method: cleanMethod,
       amount: snapTx.amount,
       status: "Menunggu Konfirmasi",
@@ -364,7 +372,7 @@ async function initiateOrderPayment({ req, order, method }) {
   } else {
     const baseUrl = getRequestBaseUrl(req);
     const mockUrl = `${baseUrl}/api/payments/mock-checkout/${encodeURIComponent(payment.id)}`;
-    payment = db.update("payments", payment.id, {
+    payment = await db.update("payments", payment.id, {
       method: cleanMethod,
       amount: Number(order.totalAmount),
       status: "Menunggu Konfirmasi",
@@ -375,7 +383,7 @@ async function initiateOrderPayment({ req, order, method }) {
     });
   }
 
-  syncOrderPaymentState(order, "Menunggu Konfirmasi", cleanMethod);
+  await syncOrderPaymentState(order, "Menunggu Konfirmasi", cleanMethod);
   return { alreadyPaid: false, payment };
 }
 
@@ -384,7 +392,7 @@ export const payOrder = async (req, res, next) => {
   try {
     const { id } = req.params;
     const { payment_method, paymentMethod } = req.body || {};
-    const order = db.findById("orders", id);
+    const order = await db.findById("orders", id);
 
     if (!order) {
       return errorResponse(res, "Pesanan tidak ditemukan", 404);
@@ -401,7 +409,7 @@ export const payOrder = async (req, res, next) => {
       method: payment_method || paymentMethod || order.paymentMethod || "QRIS",
     });
 
-    const refreshedOrder = db.findById("orders", order.id);
+    const refreshedOrder = await db.findById("orders", order.id);
     return successResponse(
       res,
       buildMobilePaymentPayload(refreshedOrder, payment),
@@ -422,7 +430,7 @@ export const chargePayment = async (req, res, next) => {
       return errorResponse(res, "orderId wajib diisi", 400, null, "orderId");
     }
 
-    const order = db.findById("orders", orderId);
+    const order = await db.findById("orders", orderId);
     if (!order) {
       return errorResponse(res, "Pesanan tidak ditemukan", 404);
     }
@@ -438,7 +446,7 @@ export const chargePayment = async (req, res, next) => {
       method: paymentMethod || payment_method || "QRIS",
     });
 
-    const refreshedOrder = db.findById("orders", order.id);
+    const refreshedOrder = await db.findById("orders", order.id);
     return successResponse(
       res,
       buildMobilePaymentPayload(refreshedOrder, payment),
@@ -455,35 +463,37 @@ async function syncPaymentGateway(payment) {
   if (!payment || !isMidtransConfigured() || !payment.externalId) return payment;
   if (normalizePaymentStatusLabel(payment.status) === "Lunas") return payment;
 
-  const tx = await getMidtransTransactionStatus(payment.externalId);
-  if (!tx) return payment;
+  const txStatus = await getMidtransTransactionStatus(payment.externalId);
+  if (!txStatus) return payment;
 
-  const mappedStatus = mapMidtransStatus(tx.transaction_status, tx.fraud_status);
+  const mappedStatus = mapMidtransStatus(txStatus.transaction_status, txStatus.fraud_status);
   if (!mappedStatus || mappedStatus === payment.status) return payment;
 
-  const updated = db.update("payments", payment.id, {
-    status: mappedStatus,
-    ...(mappedStatus === "Lunas"
-      ? {
-          paidAt: new Date().toISOString(),
-          referenceNumber: tx.transaction_id || payment.externalId,
-        }
-      : {}),
+  return db.withTransaction(async (tx) => {
+    const updated = await tx.update("payments", payment.id, {
+      status: mappedStatus,
+      ...(mappedStatus === "Lunas"
+        ? {
+            paidAt: new Date().toISOString(),
+            referenceNumber: txStatus.transaction_id || payment.externalId,
+          }
+        : {}),
+    });
+
+    if (payment.orderId) {
+      const order = await tx.findById("orders", payment.orderId);
+      await syncOrderPaymentState(order, mappedStatus, payment.method, tx.conn);
+    }
+
+    return updated;
   });
-
-  if (payment.orderId) {
-    const order = db.findById("orders", payment.orderId);
-    syncOrderPaymentState(order, mappedStatus, payment.method);
-  }
-
-  return updated;
 }
 
 // GET /api/orders/:id/payment & GET /api/payments/status/:orderId
 export const getOrderPaymentStatus = async (req, res, next) => {
   try {
     const targetId = req.params.id || req.params.orderId;
-    const order = db.findById("orders", targetId);
+    const order = await db.findById("orders", targetId);
     if (!order) {
       return errorResponse(res, "Pesanan tidak ditemukan", 404);
     }
@@ -493,12 +503,12 @@ export const getOrderPaymentStatus = async (req, res, next) => {
       return errorResponse(res, "Anda tidak memiliki akses ke pesanan ini", 403);
     }
 
-    let payment = db.findOne("payments", (p) => p.orderId === order.id);
+    let payment = await db.findOne("payments", (p) => p.orderId === order.id);
     if (payment) {
       payment = await syncPaymentGateway(payment);
     }
 
-    const refreshedOrder = db.findById("orders", order.id);
+    const refreshedOrder = await db.findById("orders", order.id);
     return successResponse(
       res,
       buildMobilePaymentPayload(refreshedOrder, payment),
@@ -510,7 +520,7 @@ export const getOrderPaymentStatus = async (req, res, next) => {
 };
 
 // POST /api/payments/webhook
-export const handleMidtransWebhook = (req, res, next) => {
+export const handleMidtransWebhook = async (req, res, next) => {
   try {
     const notification = req.body || {};
     if (!verifyMidtransSignature(notification)) {
@@ -525,25 +535,27 @@ export const handleMidtransWebhook = (req, res, next) => {
       return successResponse(res, { received: true }, "Notifikasi diterima");
     }
 
-    const payment = db.findOne(
-      "payments",
-      (p) => p.externalId && p.externalId === notification.order_id
-    );
-    if (payment) {
-      db.update("payments", payment.id, {
-        status: mappedStatus,
-        ...(mappedStatus === "Lunas"
-          ? {
-              paidAt: new Date().toISOString(),
-              referenceNumber: notification.transaction_id || payment.externalId,
-            }
-          : {}),
-      });
-      if (payment.orderId) {
-        const order = db.findById("orders", payment.orderId);
-        syncOrderPaymentState(order, mappedStatus, payment.method);
+    await db.withTransaction(async (tx) => {
+      const payment = await tx.findOne(
+        "payments",
+        (p) => p.externalId && p.externalId === notification.order_id
+      );
+      if (payment) {
+        await tx.update("payments", payment.id, {
+          status: mappedStatus,
+          ...(mappedStatus === "Lunas"
+            ? {
+                paidAt: new Date().toISOString(),
+                referenceNumber: notification.transaction_id || payment.externalId,
+              }
+            : {}),
+        });
+        if (payment.orderId) {
+          const order = await tx.findById("orders", payment.orderId);
+          await syncOrderPaymentState(order, mappedStatus, payment.method, tx.conn);
+        }
       }
-    }
+    });
 
     return successResponse(res, { received: true }, "Webhook Midtrans berhasil diproses");
   } catch (err) {
@@ -552,13 +564,17 @@ export const handleMidtransWebhook = (req, res, next) => {
 };
 
 // GET /api/payments/mock-checkout/:paymentId (Halaman checkout lokal saat MIDTRANS_SERVER_KEY kosong)
-export const renderMockCheckout = (req, res) => {
-  const { paymentId } = req.params;
-  const payment = db.findById("payments", paymentId);
-  if (!payment) {
-    return res.status(404).send("<h2>Tagihan pembayaran tidak ditemukan.</h2>");
-  }
-  const order = db.findById("orders", payment.orderId);
+export const renderMockCheckout = async (req, res, next) => {
+  try {
+    if (config.nodeEnv === "production" || config.midtransIsProduction) {
+      return res.status(403).send("<h2>Mock checkout dinonaktifkan pada lingkungan produksi.</h2>");
+    }
+    const { paymentId } = req.params;
+    const payment = await db.findById("payments", paymentId);
+    if (!payment) {
+      return res.status(404).send("<h2>Tagihan pembayaran tidak ditemukan.</h2>");
+    }
+    const order = await db.findById("orders", payment.orderId);
   const amountFormatted = new Intl.NumberFormat("id-ID", {
     style: "currency",
     currency: "IDR",
@@ -600,29 +616,44 @@ export const renderMockCheckout = (req, res) => {
   </div>
 </body>
 </html>`);
+  } catch (err) {
+    return next(err);
+  }
 };
 
-export const completeMockCheckout = (req, res) => {
-  const { paymentId } = req.params;
-  const payment = db.findById("payments", paymentId);
-  if (!payment) {
-    return res.status(404).send("<h2>Tagihan tidak ditemukan.</h2>");
+export const completeMockCheckout = async (req, res, next) => {
+  try {
+    if (config.nodeEnv === "production" || config.midtransIsProduction) {
+      return res.status(403).send("<h2>Mock checkout dinonaktifkan pada lingkungan produksi.</h2>");
+    }
+    const { paymentId } = req.params;
+    const payment = await db.withTransaction(async (tx) => {
+      const existing = await tx.findById("payments", paymentId);
+      if (!existing) return null;
+
+      await tx.update("payments", existing.id, {
+        status: "Lunas",
+        paidAt: new Date().toISOString(),
+        referenceNumber: `SIM-${Date.now().toString().slice(-8)}`,
+      });
+
+      if (existing.orderId) {
+        const order = await tx.findById("orders", existing.orderId);
+        await syncOrderPaymentState(order, "Lunas", existing.method, tx.conn);
+      }
+      return existing;
+    });
+
+    if (!payment) {
+      return res.status(404).send("<h2>Tagihan tidak ditemukan.</h2>");
+    }
+
+    return res.redirect(
+      `/api/payments/mock-checkout/${encodeURIComponent(payment.id)}/finish?status_code=200&transaction_status=settlement`
+    );
+  } catch (err) {
+    return next(err);
   }
-
-  db.update("payments", payment.id, {
-    status: "Lunas",
-    paidAt: new Date().toISOString(),
-    referenceNumber: `SIM-${Date.now().toString().slice(-8)}`,
-  });
-
-  if (payment.orderId) {
-    const order = db.findById("orders", payment.orderId);
-    syncOrderPaymentState(order, "Lunas", payment.method);
-  }
-
-  return res.redirect(
-    `/api/payments/mock-checkout/${encodeURIComponent(payment.id)}/finish?status_code=200&transaction_status=settlement`
-  );
 };
 
 export const renderMockFinish = (req, res) => {

@@ -2,12 +2,14 @@ import { db } from "../models/db.js";
 import { successResponse } from "../utils/response.js";
 import { normalizeOrderStatus, normalizePaymentStatusLabel } from "../utils/orderStatus.js";
 
-export const getTransactions = (req, res, next) => {
+export const getTransactions = async (req, res, next) => {
   try {
     const { search = "", page = 1, limit = 100 } = req.query;
 
-    const orders = db.findAll("orders");
-    const payments = db.findAll("payments");
+    const [orders, payments] = await Promise.all([
+      db.findAll("orders"),
+      db.findAll("payments"),
+    ]);
 
     let transactions = orders.map((order) => {
       const payment = payments.find((p) => p.orderId === order.id);
@@ -64,9 +66,9 @@ export const getTransactions = (req, res, next) => {
   }
 };
 
-export const getTransactionChartData = (req, res, next) => {
+export const getTransactionChartData = async (req, res, next) => {
   try {
-    const orders = db.findAll("orders");
+    const orders = await db.findAll("orders");
     const dayLabels = ["Min", "Sen", "Sel", "Rab", "Kam", "Jum", "Sab"];
     const orderedLabels = ["Sen", "Sel", "Rab", "Kam", "Jum", "Sab", "Min"];
     const xCoords = [70, 185, 300, 415, 530, 650, 770];

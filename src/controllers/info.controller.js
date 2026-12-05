@@ -1,9 +1,9 @@
 import { db } from "../models/db.js";
 import { successResponse } from "../utils/response.js";
 
-export const getOperationalHours = (req, res, next) => {
+export const getOperationalHours = async (req, res, next) => {
   try {
-    const rows = db.findAll("operationalHours");
+    const rows = await db.findAll("operationalHours");
     return successResponse(
       res,
       {

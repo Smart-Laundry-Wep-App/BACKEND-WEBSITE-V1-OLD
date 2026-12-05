@@ -11,7 +11,7 @@ function extractOrderCode(text) {
   return match ? match[1].replace("#", "").toUpperCase() : null;
 }
 
-export const handleChatMessage = (req, res, next) => {
+export const handleChatMessage = async (req, res, next) => {
   try {
     const { message } = req.body || {};
     const userId = req.user?.id;
@@ -59,15 +59,15 @@ export const handleChatMessage = (req, res, next) => {
     const isGreeting = /^(selamat|halo|hai|hi|hello|pagi|siang|sore|malam)/.test(cleanMsg);
 
     if (isGreeting) {
-      const user = userId ? db.findById("users", userId) : null;
+      const user = userId ? await db.findById("users", userId) : null;
       const firstName = user?.name ? `, ${user.name.split(" ")[0]}` : "";
       replyText = `Halo${firstName}! 👋 Selamat datang di SCA Smart Laundry.\n\nSaya CleanBOT, siap membantu Anda seputar:\n• 📦 Status pesanan laundry\n• 🧺 Info layanan & harga\n• 🏷️ Promo & voucher\n• ⏰ Jam operasional`;
       quickReplies = ["Cek Status Pesanan", "Informasi Layanan", "Promo Terbaru", "Hubungi Admin"];
     } else if (isOrderStatus) {
       const code = extractOrderCode(rawMsg);
-      const userOrders = db
-        .findAll("orders", (o) => String(o.userId) === String(userId))
-        .map(serializeOrder);
+      const userOrders = (
+        await db.findAll("orders", (o) => String(o.userId) === String(userId))
+      ).map(serializeOrder);
 
       const target = code
         ? userOrders.find((o) => o.order_code.toUpperCase() === code)
@@ -85,7 +85,7 @@ export const handleChatMessage = (req, res, next) => {
         quickReplies = ["Informasi Layanan", "Promo Terbaru"];
       }
     } else if (isPromo) {
-      const promos = db.findAll("promos", (p) => p.isActive);
+      const promos = await db.findAll("promos", (p) => p.isActive);
       if (promos.length) {
         const lines = promos.map(
           (p) =>
@@ -99,14 +99,14 @@ export const handleChatMessage = (req, res, next) => {
       }
       quickReplies = ["Informasi Layanan", "Cek Status Pesanan"];
     } else if (isHours) {
-      const hours = db.findAll("operationalHours");
+      const hours = await db.findAll("operationalHours");
       const first = hours[0];
       replyText = first
         ? `⏰ *Jam Operasional SCA Smart Laundry*\nBuka Setiap Hari: ${first.open_time} – ${first.close_time} WIB`
         : "SCA Smart Laundry buka setiap hari pukul 06.00 – 21.00 WIB.";
       quickReplies = ["Informasi Layanan", "Cek Status Pesanan"];
     } else if (isService) {
-      const services = db.findAll("services", (s) => s.isActive);
+      const services = await db.findAll("services", (s) => s.isActive);
       const lines = services.map((s) => `🧺 *${s.name}* – ${formatRupiah(s.price)}/${s.unit}`);
       replyText = `Daftar layanan & tarif SCA Smart Laundry:\n\n${lines.join("\n")}`;
       quickReplies = ["Promo Terbaru", "Cek Status Pesanan"];
@@ -122,7 +122,7 @@ export const handleChatMessage = (req, res, next) => {
 
     const nowIso = new Date().toISOString();
     if (userId) {
-      db.create("chatMessages", {
+      await db.create("chatMessages", {
         id: `chat-${Date.now()}-u`,
         userId,
         sender: "user",
@@ -130,7 +130,7 @@ export const handleChatMessage = (req, res, next) => {
         has_order_widget: false,
         created_at: nowIso,
       });
-      db.create("chatMessages", {
+      await db.create("chatMessages", {
         id: `chat-${Date.now()}-b`,
         userId,
         sender: "bot",
@@ -157,13 +157,12 @@ export const handleChatMessage = (req, res, next) => {
   }
 };
 
-export const getChatHistory = (req, res, next) => {
+export const getChatHistory = async (req, res, next) => {
   try {
     const userId = req.user?.id;
-    const messages = db
-      .findAll("chatMessages", (m) => String(m.userId) === String(userId))
-      .reverse()
-      .slice(-100);
+    const messages = (
+      await db.findAll("chatMessages", (m) => String(m.userId) === String(userId))
+    ).slice(-100);
 
     return successResponse(res, messages, "Riwayat percakapan chatbot berhasil diambil");
   } catch (err) {

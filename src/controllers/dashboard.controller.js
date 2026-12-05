@@ -2,9 +2,9 @@ import { db } from "../models/db.js";
 import { successResponse } from "../utils/response.js";
 import { normalizeOrderStatus } from "../utils/orderStatus.js";
 
-export const getDashboardStats = (req, res, next) => {
+export const getDashboardStats = async (req, res, next) => {
   try {
-    const orders = db.findAll("orders").map((o) => ({
+    const orders = (await db.findAll("orders")).map((o) => ({
       ...o,
       canonicalStatus: normalizeOrderStatus(o.status),
     }));
@@ -65,11 +65,10 @@ export const getDashboardStats = (req, res, next) => {
   }
 };
 
-export const getRecentOrders = (req, res, next) => {
+export const getRecentOrders = async (req, res, next) => {
   try {
     const { limit = 10 } = req.query;
-    const orders = db
-      .findAll("orders")
+    const orders = (await db.findAll("orders"))
       .slice(0, Number(limit))
       .map((o) => ({
         ...o,

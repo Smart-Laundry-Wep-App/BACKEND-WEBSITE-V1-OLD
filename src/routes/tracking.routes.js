@@ -3,11 +3,11 @@ import {
   getTrackingByOrderCode,
   updateDriverLocation,
 } from "../controllers/tracking.controller.js";
-import { authenticate, optionalAuth, requireAdmin } from "../middlewares/auth.middleware.js";
+import { authenticate, requireAdmin } from "../middlewares/auth.middleware.js";
 
 const router = Router();
 
-router.get("/:orderCode", optionalAuth, getTrackingByOrderCode);
+router.get("/:orderCode", authenticate, getTrackingByOrderCode);
 router.put("/:orderCode/location", authenticate, requireAdmin, updateDriverLocation);
 
 export default router;

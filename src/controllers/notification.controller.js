@@ -1,11 +1,11 @@
 import { db } from "../models/db.js";
 import { successResponse, errorResponse } from "../utils/response.js";
 
-export const getNotifications = (req, res, next) => {
+export const getNotifications = async (req, res, next) => {
   try {
     const { search = "", status = "Semua", page = 1, limit = 10 } = req.query;
 
-    let notifs = db.findAll("notifications");
+    let notifs = await db.findAll("notifications");
 
     if (status && status !== "Semua") {
       notifs = notifs.filter((n) => n.status.toLowerCase() === status.toLowerCase());
@@ -47,26 +47,79 @@ export const getNotifications = (req, res, next) => {
   }
 };
 
-export const sendNotification = (req, res, next) => {
+function formatNotificationText(template, order) {
+  if (!order) return template;
+  return String(template)
+    .replaceAll("{orderId}", order.id || order.order_code || "")
+    .replaceAll("{nama}", order.customer || "Pelanggan")
+    .replaceAll("{status}", order.status || "")
+    .replaceAll("{layanan}", order.service || order.service_name || "");
+}
+
+export const sendNotification = async (req, res, next) => {
   try {
-    const { title, message, recipient, orderId = "ALL", channel = "WhatsApp" } = req.body;
+    const {
+      title,
+      message,
+      recipient,
+      orderId = "ALL",
+      orderIds,
+      channel = "In-App",
+    } = req.body || {};
 
     if (!title || !message) {
       return errorResponse(res, "Judul dan pesan notifikasi wajib diisi", 400);
     }
 
+    if (Array.isArray(orderIds) && orderIds.length > 0) {
+      const created = await db.withTransaction(async (tx) => {
+        const list = [];
+        for (let i = 0; i < orderIds.length; i++) {
+          const oid = String(orderIds[i]).trim();
+          const order = await tx.findById("orders", oid);
+          const notif = {
+            id: `notif-${Date.now().toString(36)}-${i}`,
+            orderId: order ? order.id : oid,
+            userId: order?.userId || null,
+            title: formatNotificationText(title.trim(), order),
+            message: formatNotificationText(message.trim(), order),
+            recipient: order
+              ? `${order.customer} (${order.phone})`
+              : recipient || oid,
+            channel,
+            status: "Terkirim",
+            createdAt: new Date().toISOString(),
+          };
+          await tx.create("notifications", notif);
+          list.push(notif);
+        }
+        return list;
+      });
+
+      return successResponse(
+        res,
+        { notifications: created, count: created.length },
+        `${created.length} notifikasi berhasil dikirim`,
+        201
+      );
+    }
+
+    const order = orderId && orderId !== "ALL" ? await db.findById("orders", orderId) : null;
     const newNotif = {
       id: `notif-${Date.now().toString(36)}`,
-      orderId,
-      title: title.trim(),
-      message: message.trim(),
-      recipient: recipient || "Semua Pelanggan",
+      orderId: order ? order.id : orderId,
+      userId: order?.userId || null,
+      title: formatNotificationText(title.trim(), order),
+      message: formatNotificationText(message.trim(), order),
+      recipient:
+        recipient ||
+        (order ? `${order.customer} (${order.phone})` : "Semua Pelanggan"),
       channel,
       status: "Terkirim",
       createdAt: new Date().toISOString(),
     };
 
-    db.create("notifications", newNotif);
+    await db.create("notifications", newNotif);
 
     return successResponse(res, newNotif, "Notifikasi berhasil dikirim", 201);
   } catch (err) {
@@ -74,10 +127,10 @@ export const sendNotification = (req, res, next) => {
   }
 };
 
-export const deleteNotification = (req, res, next) => {
+export const deleteNotification = async (req, res, next) => {
   try {
     const { id } = req.params;
-    const deleted = db.delete("notifications", id);
+    const deleted = await db.delete("notifications", id);
 
     if (!deleted) {
       return errorResponse(res, `Notifikasi dengan ID "${id}" tidak ditemukan`, 404);

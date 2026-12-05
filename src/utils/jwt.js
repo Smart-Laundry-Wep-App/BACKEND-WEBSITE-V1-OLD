@@ -1,8 +1,10 @@
+import crypto from "crypto";
 import jwt from "jsonwebtoken";
 import { config } from "../config/env.js";
 
 export const generateToken = (payload) => {
-  return jwt.sign(payload, config.jwtSecret, {
+  const jti = payload?.jti || crypto.randomUUID();
+  return jwt.sign({ ...payload, jti }, config.jwtSecret, {
     expiresIn: config.jwtExpiresIn,
   });
 };

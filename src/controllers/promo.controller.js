@@ -18,11 +18,11 @@ function serializePromo(p) {
   };
 }
 
-export const getPromos = (req, res, next) => {
+export const getPromos = async (req, res, next) => {
   try {
     const { activeOnly, search } = req.query;
 
-    let promos = db.findAll("promos");
+    let promos = await db.findAll("promos");
 
     if (activeOnly === "true") {
       promos = promos.filter((p) => p.isActive);
@@ -48,10 +48,12 @@ export const getPromos = (req, res, next) => {
   }
 };
 
-export const getPromoStats = (req, res, next) => {
+export const getPromoStats = async (req, res, next) => {
   try {
-    const promos = db.findAll("promos");
-    const orders = db.findAll("orders");
+    const [promos, orders] = await Promise.all([
+      db.findAll("promos"),
+      db.findAll("orders"),
+    ]);
     const activePromos = promos.filter((p) => p.isActive);
     const totalClaims = promos.reduce((sum, p) => sum + (Number(p.claimCount) || 0), 0);
     const totalSavings = orders.reduce((sum, o) => sum + (Number(o.discountAmount) || 0), 0);
@@ -86,10 +88,10 @@ export const getPromoStats = (req, res, next) => {
   }
 };
 
-export const getPromoById = (req, res, next) => {
+export const getPromoById = async (req, res, next) => {
   try {
     const { id } = req.params;
-    const promo = db.findById("promos", id);
+    const promo = await db.findById("promos", id);
 
     if (!promo) {
       return errorResponse(res, `Promo dengan ID "${id}" tidak ditemukan`, 404);
@@ -101,7 +103,7 @@ export const getPromoById = (req, res, next) => {
   }
 };
 
-export const createPromo = (req, res, next) => {
+export const createPromo = async (req, res, next) => {
   try {
     const {
       code,
@@ -118,9 +120,25 @@ export const createPromo = (req, res, next) => {
       return errorResponse(res, "Kode kupon, judul promo, dan nilai diskon wajib diisi", 400);
     }
 
-    const cleanCode = code.trim().toUpperCase();
+    const parsedDiscountValue = Number(discountValue);
+    const parsedMinTransaction = Number(minTransaction);
+    const parsedMaxDiscount = Number(maxDiscount);
+    if (!Number.isFinite(parsedDiscountValue) || parsedDiscountValue <= 0) {
+      return errorResponse(res, "Nilai diskon harus lebih besar dari 0", 400);
+    }
+    if (discountType === "percentage" && parsedDiscountValue > 100) {
+      return errorResponse(res, "Diskon persentase tidak boleh lebih dari 100%", 400);
+    }
+    if (!Number.isFinite(parsedMinTransaction) || parsedMinTransaction < 0) {
+      return errorResponse(res, "Minimal transaksi harus >= 0", 400);
+    }
+    if (!Number.isFinite(parsedMaxDiscount) || parsedMaxDiscount < 0) {
+      return errorResponse(res, "Maksimal diskon harus >= 0", 400);
+    }
 
-    const existing = db.findOne("promos", (p) => p.code.toUpperCase() === cleanCode);
+    const cleanCode = String(code).trim().toUpperCase();
+
+    const existing = await db.findOne("promos", (p) => p.code.toUpperCase() === cleanCode);
     if (existing) {
       return errorResponse(res, `Kode kupon "${cleanCode}" sudah digunakan`, 409);
     }
@@ -128,19 +146,19 @@ export const createPromo = (req, res, next) => {
     const newPromo = {
       id: `prm-${Date.now().toString(36)}`,
       code: cleanCode,
-      title: title.trim(),
+      title: String(title).trim(),
       discountType,
-      discountValue: Number(discountValue),
-      minTransaction: Number(minTransaction),
-      maxDiscount: Number(maxDiscount),
+      discountValue: parsedDiscountValue,
+      minTransaction: parsedMinTransaction,
+      maxDiscount: parsedMaxDiscount,
       validUntil: validUntil || "2026-12-31",
       claimCount: 0,
       isActive: true,
-      description: description.trim(),
+      description: String(description || "").trim(),
       createdAt: new Date().toISOString(),
     };
 
-    db.create("promos", newPromo);
+    await db.create("promos", newPromo);
 
     return successResponse(res, serializePromo(newPromo), "Promo baru berhasil dibuat", 201);
   } catch (err) {
@@ -148,16 +166,47 @@ export const createPromo = (req, res, next) => {
   }
 };
 
-export const updatePromo = (req, res, next) => {
+export const updatePromo = async (req, res, next) => {
   try {
     const { id } = req.params;
-    const promo = db.findById("promos", id);
+    const promo = await db.findById("promos", id);
 
     if (!promo) {
       return errorResponse(res, `Promo dengan ID "${id}" tidak ditemukan`, 404);
     }
 
-    const updated = db.update("promos", id, req.body);
+    const body = req.body || {};
+    const updates = {};
+    if (body.code !== undefined) updates.code = String(body.code).trim().toUpperCase();
+    if (body.title !== undefined) updates.title = String(body.title).trim();
+    if (body.discountType !== undefined) updates.discountType = String(body.discountType).trim();
+    if (body.validUntil !== undefined) updates.validUntil = String(body.validUntil).trim();
+    if (body.description !== undefined) updates.description = String(body.description).trim();
+    if (body.isActive !== undefined) updates.isActive = Boolean(body.isActive);
+    if (body.discountValue !== undefined) {
+      const val = Number(body.discountValue);
+      const effectiveType = updates.discountType || promo.discountType;
+      if (!Number.isFinite(val) || val <= 0 || (effectiveType === "percentage" && val > 100)) {
+        return errorResponse(res, "Nilai diskon tidak valid", 400);
+      }
+      updates.discountValue = val;
+    }
+    if (body.minTransaction !== undefined) {
+      const val = Number(body.minTransaction);
+      if (!Number.isFinite(val) || val < 0) {
+        return errorResponse(res, "Minimal transaksi harus >= 0", 400);
+      }
+      updates.minTransaction = val;
+    }
+    if (body.maxDiscount !== undefined) {
+      const val = Number(body.maxDiscount);
+      if (!Number.isFinite(val) || val < 0) {
+        return errorResponse(res, "Maksimal diskon harus >= 0", 400);
+      }
+      updates.maxDiscount = val;
+    }
+
+    const updated = await db.update("promos", id, updates);
 
     return successResponse(res, serializePromo(updated), "Data promo berhasil diperbarui");
   } catch (err) {
@@ -165,10 +214,10 @@ export const updatePromo = (req, res, next) => {
   }
 };
 
-export const deletePromo = (req, res, next) => {
+export const deletePromo = async (req, res, next) => {
   try {
     const { id } = req.params;
-    const deleted = db.delete("promos", id);
+    const deleted = await db.delete("promos", id);
 
     if (!deleted) {
       return errorResponse(res, `Promo dengan ID "${id}" tidak ditemukan`, 404);
@@ -180,7 +229,7 @@ export const deletePromo = (req, res, next) => {
   }
 };
 
-export const validatePromo = (req, res, next) => {
+export const validatePromo = async (req, res, next) => {
   try {
     const { code, amount, order_amount } = req.body || {};
 
@@ -188,7 +237,7 @@ export const validatePromo = (req, res, next) => {
       return errorResponse(res, "Kode promo wajib disertakan", 400, null, "code");
     }
 
-    const promo = db.findOne(
+    const promo = await db.findOne(
       "promos",
       (p) => p.code.toUpperCase() === String(code).trim().toUpperCase() && p.isActive
     );
@@ -242,7 +291,7 @@ export const validatePromo = (req, res, next) => {
   }
 };
 
-export const claimPromo = (req, res, next) => {
+export const claimPromo = async (req, res, next) => {
   try {
     const { code } = req.body || {};
     if (!code || !String(code).trim()) {
@@ -250,43 +299,43 @@ export const claimPromo = (req, res, next) => {
     }
 
     const cleanCode = String(code).trim().toUpperCase();
-    const promo = db.findOne(
-      "promos",
-      (p) => p.code.toUpperCase() === cleanCode && p.isActive
-    );
-    if (!promo) {
-      return errorResponse(
-        res,
-        "Kode promo tidak tersedia atau sudah kedaluwarsa",
-        404,
-        null,
-        "code"
+    const result = await db.withTransaction(async (tx) => {
+      const promo = await tx.findOne(
+        "promos",
+        (p) => p.code.toUpperCase() === cleanCode && p.isActive
       );
-    }
+      if (!promo) {
+        return { error: errorResponse(res, "Kode promo tidak tersedia atau sudah kedaluwarsa", 404, null, "code") };
+      }
 
-    const existingClaim = db.findOne(
-      "promoClaims",
-      (c) => String(c.userId) === String(req.user.id) && c.code === cleanCode
-    );
-    if (existingClaim) {
-      return errorResponse(res, "Promo ini sudah pernah diklaim", 409, null, "code");
-    }
+      const existingClaim = await tx.findOne(
+        "promoClaims",
+        (c) => String(c.userId) === String(req.user.id) && c.code === cleanCode
+      );
+      if (existingClaim) {
+        return { error: errorResponse(res, "Promo ini sudah pernah diklaim", 409, null, "code") };
+      }
 
-    db.create("promoClaims", {
-      id: `clm-${Date.now().toString(36)}`,
-      userId: req.user.id,
-      promoId: promo.id,
-      code: cleanCode,
-      claimedAt: new Date().toISOString(),
+      await tx.create("promoClaims", {
+        id: `clm-${Date.now().toString(36)}`,
+        userId: req.user.id,
+        promoId: promo.id,
+        code: cleanCode,
+        claimedAt: new Date().toISOString(),
+      });
+
+      const updatedPromo = await tx.update("promos", promo.id, {
+        claimCount: (Number(promo.claimCount) || 0) + 1,
+      });
+
+      return { promo: updatedPromo || promo };
     });
 
-    db.update("promos", promo.id, {
-      claimCount: (Number(promo.claimCount) || 0) + 1,
-    });
+    if (result.error) return result.error;
 
     return successResponse(
       res,
-      serializePromo(promo),
+      serializePromo(result.promo),
       `Promo ${cleanCode} berhasil diklaim`,
       201
     );

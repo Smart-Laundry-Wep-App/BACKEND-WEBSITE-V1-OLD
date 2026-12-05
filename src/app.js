@@ -1,5 +1,6 @@
 import express from "express";
 import cors from "cors";
+import cookieParser from "cookie-parser";
 import morgan from "morgan";
 import { config } from "./config/env.js";
 import apiRoutes from "./routes/index.js";
@@ -7,8 +8,9 @@ import { notFoundHandler } from "./middlewares/notFound.middleware.js";
 import { errorHandler } from "./middlewares/error.middleware.js";
 
 const app = express();
+app.disable("x-powered-by");
 
-// CORS configuration: mengizinkan Web Admin, Flutter Web, Android Emulator (10.0.2.2), & perangkat LAN
+// CORS configuration: mengizinkan Web Admin, Flutter Web, Android Emulator (10.0.2.2), & perangkat LAN (non-production)
 const allowedOrigins = [
   "http://localhost:3000",
   "http://127.0.0.1:3000",
@@ -33,14 +35,14 @@ app.use(
     origin: (origin, callback) => {
       // Allow requests with no origin (native mobile apps, curl, Postman, WebView)
       if (!origin) return callback(null, true);
-      if (
-        config.corsOrigin === "*" ||
-        allowedOrigins.includes(origin) ||
-        LOCAL_DEV_ORIGIN_REGEX.test(origin)
-      ) {
+      const isLocalDev =
+        config.nodeEnv !== "production" && LOCAL_DEV_ORIGIN_REGEX.test(origin);
+      if (config.corsOrigin === "*" || allowedOrigins.includes(origin) || isLocalDev) {
         return callback(null, true);
       }
-      return callback(new Error(`CORS error: Origin ${origin} not allowed`));
+      const corsErr = new Error(`CORS error: Origin ${origin} not allowed`);
+      corsErr.statusCode = 403;
+      return callback(corsErr);
     },
     credentials: true,
     methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
@@ -48,16 +50,21 @@ app.use(
   })
 );
 
-// Security headers dasar
+// Security headers
 app.use((req, res, next) => {
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("X-Frame-Options", "SAMEORIGIN");
   res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+  res.setHeader("Permissions-Policy", "camera=(), microphone=(), geolocation=(self)");
+  if (config.nodeEnv === "production") {
+    res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+  }
   next();
 });
 
-app.use(express.json());
-app.use(express.urlencoded({ extended: true }));
+app.use(cookieParser());
+app.use(express.json({ limit: "1mb" }));
+app.use(express.urlencoded({ extended: true, limit: "1mb" }));
 
 if (config.nodeEnv !== "test") {
   app.use(morgan("dev"));
