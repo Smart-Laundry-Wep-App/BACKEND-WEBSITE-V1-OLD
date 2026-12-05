@@ -1,58 +1,60 @@
 import { db } from "../models/db.js";
 import { successResponse } from "../utils/response.js";
+import { normalizeOrderStatus } from "../utils/orderStatus.js";
 
 export const getDashboardStats = (req, res, next) => {
   try {
-    const orders = db.findAll("orders");
+    const orders = db.findAll("orders").map((o) => ({
+      ...o,
+      canonicalStatus: normalizeOrderStatus(o.status),
+    }));
 
     const totalOrders = orders.length;
-    const inProcess = orders.filter((o) =>
-      ["Sedang Cuci", "Pengeringan", "Proses Cuci"].includes(o.status)
-    ).length;
-    const completed = orders.filter((o) =>
-      ["Siap Diambil", "Selesai", "Antaran", "Pengantaran"].includes(o.status)
-    ).length;
-    const pending = orders.filter((o) =>
-      ["Pending", "Antrean", "Konfirmasi"].includes(o.status)
-    ).length;
+    const washCount = orders.filter((o) => o.canonicalStatus === "Dicuci").length;
+    const ironCount = orders.filter((o) => o.canonicalStatus === "Disetrika").length;
+    const acceptedCount = orders.filter((o) => o.canonicalStatus === "Diterima").length;
+    const inProcess = washCount + ironCount + acceptedCount;
 
-    // Categorized breakdown for frontend UI
-    const washCount = orders.filter((o) => o.status === "Sedang Cuci").length;
-    const dryCount = orders.filter((o) => o.status === "Pengeringan").length;
-    const pickedUpCount = orders.filter((o) => o.status === "Selesai").length;
-    const onRackCount = orders.filter((o) => o.status === "Siap Diambil").length;
+    const pickedUpCount = orders.filter((o) => o.canonicalStatus === "Selesai").length;
+    const onRackCount = orders.filter((o) => o.canonicalStatus === "Siap Diambil").length;
+    const deliveringCount = orders.filter((o) => o.canonicalStatus === "Diantar").length;
+    const completed = pickedUpCount + onRackCount + deliveringCount;
+
+    const pendingOrders = orders.filter((o) => o.canonicalStatus === "Pending");
+    const storeWeighCount = pendingOrders.filter((o) => o.weighing_method === "store").length;
+    const confirmCount = pendingOrders.length - storeWeighCount;
 
     const stats = {
       totalOrders: {
-        value: 142 || totalOrders,
+        value: totalOrders,
         unit: "Pesanan",
-        note: "Kapasitas 82%",
+        note: `Total tercatat di sistem`,
       },
       inProcess: {
-        value: 38 || inProcess,
+        value: inProcess,
         unit: "Pesanan",
         badge: "Aktif",
         breakdown: [
-          `● ${washCount || 21} Cuci`,
-          `● ${dryCount || 17} Pengering`,
+          `● ${washCount} Cuci`,
+          `● ${ironCount} Setrika`,
         ],
       },
       completed: {
-        value: 89 || completed,
+        value: completed,
         unit: "Paket",
         badge: "On-Time",
         breakdown: [
-          `● ${pickedUpCount || 63} Diambil`,
-          `● ${onRackCount || 26} Di Rak`,
+          `● ${pickedUpCount} Selesai`,
+          `● ${onRackCount + deliveringCount} Siap/Antar`,
         ],
       },
       pending: {
-        value: 142 || pending,
+        value: pendingOrders.length,
         unit: "Antrean",
         badge: "Prioritas",
         breakdown: [
-          "● 9 Konfirmasi",
-          "● 6 Timbang",
+          `● ${confirmCount} Konfirmasi`,
+          `● ${storeWeighCount} Timbang`,
         ],
       },
     };
@@ -65,8 +67,14 @@ export const getDashboardStats = (req, res, next) => {
 
 export const getRecentOrders = (req, res, next) => {
   try {
-    const { limit = 7 } = req.query;
-    const orders = db.findAll("orders").slice(0, Number(limit));
+    const { limit = 10 } = req.query;
+    const orders = db
+      .findAll("orders")
+      .slice(0, Number(limit))
+      .map((o) => ({
+        ...o,
+        status: normalizeOrderStatus(o.status),
+      }));
 
     return successResponse(res, orders, "Daftar pesanan terbaru berhasil dimuat");
   } catch (err) {

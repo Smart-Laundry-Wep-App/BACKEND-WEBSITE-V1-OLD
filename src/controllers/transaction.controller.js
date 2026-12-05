@@ -1,26 +1,29 @@
 import { db } from "../models/db.js";
 import { successResponse } from "../utils/response.js";
+import { normalizeOrderStatus, normalizePaymentStatusLabel } from "../utils/orderStatus.js";
 
 export const getTransactions = (req, res, next) => {
   try {
-    const { search = "", preset = "all", startDate, endDate, page = 1, limit = 10 } = req.query;
+    const { search = "", page = 1, limit = 100 } = req.query;
 
     const orders = db.findAll("orders");
     const payments = db.findAll("payments");
 
-    // Merge orders with payments into transaction logs
     let transactions = orders.map((order) => {
       const payment = payments.find((p) => p.orderId === order.id);
       return {
-        id: `TRX-${order.id.replace("ORD-", "")}`,
+        id: payment?.id || `TRX-${order.id.replace("ORD-", "")}`,
         orderId: order.id,
         customer: order.customer,
-        service: order.service,
-        weight: order.weight,
-        amount: order.totalAmount,
-        status: order.status,
-        paymentStatus: order.paymentStatus || (payment ? payment.status : "Belum Bayar"),
-        paymentMethod: order.paymentMethod || (payment ? payment.method : "Tunai"),
+        phone: order.phone || "",
+        service: order.service || order.service_name,
+        weight: order.weight ?? order.quantity ?? 0,
+        amount: Number(order.totalAmount ?? payment?.amount ?? 0),
+        status: normalizeOrderStatus(order.status),
+        paymentStatus: normalizePaymentStatusLabel(
+          order.paymentStatus || (payment ? payment.status : "Belum Bayar")
+        ),
+        paymentMethod: order.paymentMethod || (payment ? payment.method : "QRIS"),
         date: order.createdAt,
       };
     });
@@ -32,7 +35,7 @@ export const getTransactions = (req, res, next) => {
           t.id.toLowerCase().includes(q) ||
           t.orderId.toLowerCase().includes(q) ||
           t.customer.toLowerCase().includes(q) ||
-          t.service.toLowerCase().includes(q)
+          String(t.service || "").toLowerCase().includes(q)
       );
     }
 
@@ -63,27 +66,76 @@ export const getTransactions = (req, res, next) => {
 
 export const getTransactionChartData = (req, res, next) => {
   try {
-    // Standard visual chart points matching frontend curve
+    const orders = db.findAll("orders");
+    const dayLabels = ["Min", "Sen", "Sel", "Rab", "Kam", "Jum", "Sab"];
+    const orderedLabels = ["Sen", "Sel", "Rab", "Kam", "Jum", "Sab", "Min"];
+    const xCoords = [70, 185, 300, 415, 530, 650, 770];
+
+    const buckets = new Map(
+      orderedLabels.map((day) => [day, { value: 0, orders: 0 }])
+    );
+
+    for (const order of orders) {
+      const d = new Date(order.createdAt || Date.now());
+      if (Number.isNaN(d.getTime())) continue;
+      const dayName = dayLabels[d.getDay()];
+      const bucket = buckets.get(dayName);
+      if (bucket) {
+        bucket.orders += 1;
+        if (normalizePaymentStatusLabel(order.paymentStatus) === "Lunas") {
+          bucket.value += Number(order.totalAmount || 0);
+        }
+      }
+    }
+
+    const maxValue = Math.max(
+      1,
+      ...Array.from(buckets.values()).map((b) => b.value)
+    );
+
+    const points = orderedLabels.map((day, idx) => {
+      const b = buckets.get(day);
+      const y = Math.round(145 - (b.value / maxValue) * 115);
+      return {
+        day,
+        x: xCoords[idx],
+        y,
+        value: b.value,
+        orders: b.orders,
+      };
+    });
+
+    const svgPath = points
+      .map((pt, idx) => `${idx === 0 ? "M" : "L"}${pt.x} ${pt.y}`)
+      .join(" ");
+
+    const weeklyRevenueNum = points.reduce((s, p) => s + p.value, 0);
+    const weeklyOrders = points.reduce((s, p) => s + p.orders, 0);
+    const highestPoint = [...points].sort((a, b) => b.value - a.value)[0];
+
     const chartData = {
-      labels: ["Sen", "Sel", "Rab", "Kam", "Jum", "Sab", "Min"],
-      points: [
-        { day: "Sen", x: 70, y: 146, value: 450000, orders: 12 },
-        { day: "Sel", x: 120, y: 98, value: 720000, orders: 18 },
-        { day: "Rab", x: 210, y: 55, value: 1100000, orders: 25 },
-        { day: "Kam", x: 330, y: 85, value: 890000, orders: 20 },
-        { day: "Jum", x: 465, y: 78, value: 950000, orders: 22 },
-        { day: "Sab", x: 630, y: 28, value: 1650000, orders: 36 },
-        { day: "Min", x: 770, y: 35, value: 1520000, orders: 34 },
-      ],
-      svgPath: "M70 146 L120 98 L210 55 L330 85 L465 78 L630 28 L770 35",
+      labels: orderedLabels,
+      points,
+      svgPath,
       summary: {
-        weeklyRevenue: "Rp 7.280.000",
-        weeklyOrders: 167,
-        highestDay: "Sabtu (Rp 1.650.000)",
+        weeklyRevenue: new Intl.NumberFormat("id-ID", {
+          style: "currency",
+          currency: "IDR",
+          maximumFractionDigits: 0,
+        }).format(weeklyRevenueNum),
+        weeklyOrders,
+        highestDay:
+          highestPoint && highestPoint.value > 0
+            ? `${highestPoint.day} (Rp ${highestPoint.value.toLocaleString("id-ID")})`
+            : "-",
       },
     };
 
-    return successResponse(res, chartData, "Data visual grafik transaksi berhasil dimuat");
+    return successResponse(
+      res,
+      chartData,
+      "Data visual grafik transaksi berhasil dimuat"
+    );
   } catch (err) {
     next(err);
   }

@@ -93,9 +93,8 @@ export const changePassword = async (req, res, next) => {
     }
 
     const isMatch = await bcrypt.compare(currentPassword, user.passwordHash);
-    const isDirectMatch = currentPassword === "admin123" || currentPassword === "admin";
 
-    if (!isMatch && !isDirectMatch) {
+    if (!isMatch) {
       return errorResponse(res, "Kata sandi saat ini tidak cocok", 400);
     }
 

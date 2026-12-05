@@ -4,12 +4,12 @@ import {
   updateProfile,
   changePassword,
 } from "../controllers/profile.controller.js";
-import { optionalAuth } from "../middlewares/auth.middleware.js";
+import { authenticate } from "../middlewares/auth.middleware.js";
 
 const router = Router();
 
-router.get("/", optionalAuth, getProfile);
-router.put("/", optionalAuth, updateProfile);
-router.put("/change-password", optionalAuth, changePassword);
+router.get("/", authenticate, getProfile);
+router.put("/", authenticate, updateProfile);
+router.put("/change-password", authenticate, changePassword);
 
 export default router;

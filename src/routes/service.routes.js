@@ -8,15 +8,16 @@ import {
   deleteService,
   getCategories,
 } from "../controllers/service.controller.js";
+import { authenticate, requireAdmin } from "../middlewares/auth.middleware.js";
 
 const router = Router();
 
-router.get("/stats", getServiceStats);
+router.get("/stats", authenticate, requireAdmin, getServiceStats);
 router.get("/categories", getCategories);
 router.get("/", getServices);
 router.get("/:id", getServiceById);
-router.post("/", createService);
-router.put("/:id", updateService);
-router.delete("/:id", deleteService);
+router.post("/", authenticate, requireAdmin, createService);
+router.put("/:id", authenticate, requireAdmin, updateService);
+router.delete("/:id", authenticate, requireAdmin, deleteService);
 
 export default router;

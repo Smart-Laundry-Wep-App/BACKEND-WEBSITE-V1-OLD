@@ -31,29 +31,40 @@ export const getServices = (req, res, next) => {
 export const getServiceStats = (req, res, next) => {
   try {
     const services = db.findAll("services");
+    const activeServices = services.filter((s) => s.isActive);
     const categories = [...new Set(services.map((s) => s.category))];
 
     const kiloanServices = services.filter((s) => s.category.toLowerCase() === "kiloan");
     const avgKiloanPrice = kiloanServices.length
       ? Math.round(kiloanServices.reduce((sum, s) => sum + s.price, 0) / kiloanServices.length)
-      : 9500;
+      : 0;
+
+    const orders = db.findAll("orders");
+    const counts = new Map();
+    for (const o of orders) {
+      const name = o.service || o.service_name;
+      if (name) counts.set(name, (counts.get(name) || 0) + 1);
+    }
+    const topEntry = [...counts.entries()].sort((a, b) => b[1] - a[1])[0];
 
     const stats = {
       totalActiveServices: {
-        value: "16 Layanan",
-        note: "+2 bulan ini",
+        value: `${activeServices.length} Layanan`,
+        note: `Dari ${services.length} layanan terdaftar`,
       },
       categoriesCount: {
-        value: `${categories.length || 4} Kategori`,
-        note: categories.join(", ") || "Kiloan, Satuan, Express, Khusus",
+        value: `${categories.length} Kategori`,
+        note: categories.join(", ") || "-",
       },
       avgKiloanPrice: {
         value: `Rp ${avgKiloanPrice.toLocaleString("id-ID")}/kg`,
-        note: "Standar Harga SCA Smart Laundry",
+        note: "Rata-rata tarif kategori Kiloan",
       },
       bestSellerService: {
-        value: "Cuci Kering Setrika",
-        note: "68% Total Order Masuk",
+        value: topEntry ? topEntry[0] : "Belum ada",
+        note: topEntry
+          ? `${topEntry[1]} order tercatat`
+          : "Menunggu pesanan pelanggan",
       },
     };
 
