@@ -313,6 +313,7 @@ class Database {
       connectionLimit: 10,
       queueLimit: 0,
       multipleStatements: false,
+      allowPublicKeyRetrieval: true,
       timezone: "Z",
     };
     if (useSsl) {
