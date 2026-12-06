@@ -47,6 +47,45 @@ export const getNotifications = async (req, res, next) => {
   }
 };
 
+export const getMyNotifications = async (req, res, next) => {
+  try {
+    const userId = req.user?.id;
+    const [allNotifs, allOrders] = await Promise.all([
+      db.findAll("notifications"),
+      db.findAll("orders"),
+    ]);
+
+    const myOrderIds = new Set(
+      allOrders
+        .filter((o) => o.userId === userId)
+        .map((o) => String(o.id || o.order_code || "").trim())
+    );
+
+    const myNotifs = allNotifs
+      .filter((n) => {
+        if (n.userId && n.userId === userId) return true;
+        if (n.orderId && myOrderIds.has(String(n.orderId).trim())) return true;
+        const isBroadcast =
+          !n.userId &&
+          (n.orderId === "ALL" ||
+            String(n.recipient || "").toLowerCase().includes("semua"));
+        return isBroadcast;
+      })
+      .sort(
+        (a, b) =>
+          new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
+      );
+
+    return successResponse(
+      res,
+      { notifications: myNotifs },
+      "Notifikasi pengguna berhasil dimuat"
+    );
+  } catch (err) {
+    next(err);
+  }
+};
+
 function formatNotificationText(template, order) {
   if (!order) return template;
   return String(template)
