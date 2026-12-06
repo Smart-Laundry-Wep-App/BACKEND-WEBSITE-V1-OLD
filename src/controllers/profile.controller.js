@@ -44,7 +44,7 @@ export const updateProfile = async (req, res, next) => {
       return errorResponse(res, "Profil pengguna tidak ditemukan", 404);
     }
 
-    const { name, email, phone, branch, address } = req.body;
+    const { name, email, phone, branch, address, avatar, avatar_url } = req.body;
 
     const updates = {};
     if (name) updates.name = name.trim();
@@ -52,6 +52,19 @@ export const updateProfile = async (req, res, next) => {
     if (phone) updates.phone = phone.trim();
     if (branch) updates.branch = branch.trim();
     if (address) updates.address = address.trim();
+
+    const rawAvatar = typeof avatar === "string" ? avatar : typeof avatar_url === "string" ? avatar_url : null;
+    if (rawAvatar !== null) {
+      const cleanAvatar = rawAvatar.trim();
+      const isAllowedAvatar =
+        cleanAvatar.length <= 500 &&
+        (cleanAvatar.startsWith("https://") || cleanAvatar.startsWith("/"));
+      if (!isAllowedAvatar) {
+        return errorResponse(res, "URL avatar tidak valid (wajib HTTPS atau path internal).", 400, null, "avatar");
+      }
+      updates.avatar = cleanAvatar;
+      updates.avatar_url = cleanAvatar;
+    }
 
     const updated = await db.update("users", user.id, updates);
 
