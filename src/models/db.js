@@ -277,12 +277,16 @@ class Database {
   }
 
   getDbConfig(includeDatabase = true) {
-    const rawUrl = process.env.DATABASE_URL || config.databaseUrl;
-    let host = process.env.DB_HOST || config.dbHost;
-    let port = Number(process.env.DB_PORT || config.dbPort);
-    let user = process.env.DB_USER || config.dbUser;
-    let password = process.env.DB_PASSWORD ?? config.dbPassword;
-    let database = process.env.DB_NAME || config.dbName;
+    const rawUrl =
+      process.env.DATABASE_URL ||
+      process.env.MYSQL_URL ||
+      process.env.MYSQL_PUBLIC_URL ||
+      config.databaseUrl;
+    let host = process.env.DB_HOST || process.env.MYSQLHOST || config.dbHost;
+    let port = Number(process.env.DB_PORT || process.env.MYSQLPORT || config.dbPort);
+    let user = process.env.DB_USER || process.env.MYSQLUSER || config.dbUser;
+    let password = process.env.DB_PASSWORD ?? process.env.MYSQLPASSWORD ?? config.dbPassword;
+    let database = process.env.DB_NAME || process.env.MYSQLDATABASE || config.dbName;
     let useSsl =
       String(process.env.DB_SSL || (config.dbSsl ? "true" : "false")).toLowerCase() === "true";
 
