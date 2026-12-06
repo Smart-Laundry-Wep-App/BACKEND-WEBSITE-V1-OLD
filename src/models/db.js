@@ -277,19 +277,48 @@ class Database {
   }
 
   getDbConfig(includeDatabase = true) {
+    const rawUrl = process.env.DATABASE_URL || config.databaseUrl;
+    let host = process.env.DB_HOST || config.dbHost;
+    let port = Number(process.env.DB_PORT || config.dbPort);
+    let user = process.env.DB_USER || config.dbUser;
+    let password = process.env.DB_PASSWORD ?? config.dbPassword;
+    let database = process.env.DB_NAME || config.dbName;
+    let useSsl =
+      String(process.env.DB_SSL || (config.dbSsl ? "true" : "false")).toLowerCase() === "true";
+
+    if (rawUrl && String(rawUrl).trim()) {
+      const parsed = new URL(String(rawUrl).trim());
+      host = parsed.hostname || host;
+      port = Number(parsed.port || port || 3306);
+      user = decodeURIComponent(parsed.username || user);
+      password = decodeURIComponent(parsed.password || password);
+      const urlDb = parsed.pathname.replace(/^\/+/, "");
+      if (urlDb && !process.env.DB_NAME) database = urlDb;
+      const sslMode = (parsed.searchParams.get("ssl-mode") || parsed.searchParams.get("ssl") || "").toLowerCase();
+      if (["required", "verify_ca", "verify_identity", "true", "1"].includes(sslMode)) {
+        useSsl = true;
+      }
+    }
+
     const cfg = {
-      host: process.env.DB_HOST || config.dbHost,
-      port: Number(process.env.DB_PORT || config.dbPort),
-      user: process.env.DB_USER || config.dbUser,
-      password: process.env.DB_PASSWORD ?? config.dbPassword,
+      host,
+      port,
+      user,
+      password,
       waitForConnections: true,
       connectionLimit: 10,
       queueLimit: 0,
       multipleStatements: false,
       timezone: "Z",
     };
+    if (useSsl) {
+      cfg.ssl = {
+        rejectUnauthorized:
+          String(process.env.DB_SSL_REJECT_UNAUTHORIZED || "false").toLowerCase() === "true",
+      };
+    }
     if (includeDatabase) {
-      cfg.database = process.env.DB_NAME || config.dbName;
+      cfg.database = database;
     }
     return cfg;
   }
@@ -306,16 +335,29 @@ class Database {
   }
 
   async _initialize() {
-    const targetDb = process.env.DB_NAME || config.dbName;
-    const bootstrapConn = await mysql.createConnection({
-      ...this.getDbConfig(false),
-      multipleStatements: true,
-    });
+    const targetCfg = this.getDbConfig(true);
+    const targetDb = targetCfg.database;
+    let bootstrapConn;
     try {
-      await bootstrapConn.query(
-        `CREATE DATABASE IF NOT EXISTS \`${targetDb.replace(/`/g, "")}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;`
-      );
-      await bootstrapConn.changeUser({ database: targetDb });
+      bootstrapConn = await mysql.createConnection({
+        ...targetCfg,
+        multipleStatements: true,
+      });
+    } catch (err) {
+      if (err?.code === "ER_BAD_DB_ERROR") {
+        bootstrapConn = await mysql.createConnection({
+          ...this.getDbConfig(false),
+          multipleStatements: true,
+        });
+        await bootstrapConn.query(
+          `CREATE DATABASE IF NOT EXISTS \`${targetDb.replace(/`/g, "")}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;`
+        );
+        await bootstrapConn.changeUser({ database: targetDb });
+      } else {
+        throw err;
+      }
+    }
+    try {
       const schemaSql = fs.readFileSync(MIGRATION_FILE, "utf-8");
       await bootstrapConn.query(schemaSql);
       await bootstrapConn.query(

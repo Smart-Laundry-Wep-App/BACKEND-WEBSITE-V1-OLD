@@ -8,6 +8,7 @@ import { notFoundHandler } from "./middlewares/notFound.middleware.js";
 import { errorHandler } from "./middlewares/error.middleware.js";
 
 const app = express();
+app.set("trust proxy", 1);
 app.disable("x-powered-by");
 
 // CORS configuration: mengizinkan Web Admin, Flutter Web, Android Emulator (10.0.2.2), & perangkat LAN (non-production)
