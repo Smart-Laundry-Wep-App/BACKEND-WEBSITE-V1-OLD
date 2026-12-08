@@ -17,6 +17,8 @@ const allowedOrigins = [
   "http://127.0.0.1:3000",
   "http://localhost:5000",
   "http://127.0.0.1:5000",
+  "https://sca-smart-laundry-admin.vercel.app",
+  "https://sca-smart-laundry-uas-rendra.vercel.app",
 ];
 
 if (config.corsOrigin && config.corsOrigin !== "*") {
